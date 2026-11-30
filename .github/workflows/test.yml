@@ -35,6 +35,9 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      - name: Format check
+        run: pnpm format:check
+
       # The tests load the generated schema (schema/ts) the build emits.
       - name: Build
         run: pnpm build

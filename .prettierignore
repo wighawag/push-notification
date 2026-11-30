@@ -18,3 +18,8 @@ dist
 *.md
 dist-tmp
 *.json
+
+# every workspace package checks its own files (its format:check)
+examples/
+packages/
+platforms/
