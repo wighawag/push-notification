@@ -39,6 +39,7 @@ IDENTITY_CHAINS="game.example=8453@https://base.example/rpc/KEY, other.example=1
 - A domain not listed is verified as before: `ecrecover` only, a contract account refused.
 - On a listed domain the address's code decides: no code, `ecrecover` must give the address; code, only its ERC-1271 answer counts (no `ecrecover` fallback).
 - `/register` and `/unregister` answer **503** when the chain cannot be read: retry later. It never means refused. This holds for every account on a listed domain, accounts without code included, since whether an address has code is read from the chain too: a listed domain's registrations depend on its RPC.
+- Each JSON-RPC exchange times out after 10 seconds (delegated-identity's default) and answers 503; a contract check can make up to three in a row, so a proxy in front of the server must allow about 30 seconds for these routes.
 - `IDENTITY_CALL_GAS` (default 30,000,000) is the gas limit of every `eth_call`: a post-quantum signature check costs millions, and the RPC must allow it.
 - `IDENTITY_POLICY`: `ecdsa-accepted` (default), or `ecdsa-rejected` once the protocol deactivates ECDSA, when an account without code can no longer prove itself on a listed domain.
 
@@ -60,7 +61,7 @@ The server and its platforms are AGPL-3.0 (the repo's `LICENSE`); the browser cl
 
 A holder of a domain token can push as often as it likes: callers are trusted services, and rate limiting is theirs (the trigger service bounds by rate, etherfold ADR-0011).
 
-`/register` and `/unregister` are not rate limited either. On a domain with an identity chain, each request with a fresh signature for an address with code costs one `eth_call` of up to `IDENTITY_CALL_GAS` (refusals are cached per signature), so a spammer can exhaust the RPC's quota and make the domain's registrations answer 503: rate-limit these routes in front of the server (a proxy, or Cloudflare's rate limiting rules) when an identity chain is configured.
+`/register` and `/unregister` are not rate limited either. On a domain with an identity chain, each request with a fresh signature for an address with code costs an `eth_blockNumber` and an `eth_call` of up to `IDENTITY_CALL_GAS` (refusals are cached per signature), so a spammer can exhaust the RPC's quota and make the domain's registrations answer 503: rate-limit these routes in front of the server (a proxy, or Cloudflare's rate limiting rules) when an identity chain is configured.
 
 ## Platforms
 

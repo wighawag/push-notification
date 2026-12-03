@@ -16,9 +16,10 @@ allowBuilds:
   '@parcel/watcher': false
   sharp: false
 # pnpm 11 refuses a release younger than its minimum age; delegated-identity 0.1.0,
-# 0.2.0, 0.3.0 and 0.3.1 were each published the day this depended on them. Drop an entry once it is older.
+# 0.2.0, 0.3.0, 0.3.1 and 0.3.2 were each published the day this depended on them. Drop an entry once it is older.
 minimumReleaseAgeExclude:
   - delegated-identity@0.1.0
   - delegated-identity@0.2.0
   - delegated-identity@0.3.0
   - delegated-identity@0.3.1
+  - delegated-identity@0.3.2

@@ -28,4 +28,4 @@ By default a browser can be registered for several accounts of the app, each not
 
 Pushes are sent by a service holding the domain's token (`POST /api/push`), never by the page.
 
-A failed `enable()` or `disable()` throws (and sets `error`) with the server's status in the message. A 503 means the server could not reach the app's identity chain to check a contract account (a Safe, a smart or post-quantum account): it is not a refusal, so retry later. The ownership signature of such an account is its ERC-1271 signature, any length, and passes through the client unchanged.
+A failed `enable()` or `disable()` throws (and sets `error`) with the server's status in the message. A 503 means the server could not reach the app's identity chain to check the account (on a domain with an identity chain, any account, since the server first reads whether the address has code): it is not a refusal, so retry later. The ownership signature of a contract account (a Safe, a smart or post-quantum account) is its ERC-1271 signature, any length, and passes through the client unchanged.
