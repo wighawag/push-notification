@@ -5,6 +5,7 @@ import path from 'node:path';
 import {createClient, type Client} from '@libsql/client';
 import {RemoteLibSQL} from 'remote-sql-libsql';
 import type {RemoteSQL} from 'remote-sql';
+import type {ChainReader, VerificationCache} from 'delegated-identity';
 
 export const DOMAIN_A = 'game-a.example';
 export const DOMAIN_B = 'game-b.example';
@@ -95,6 +96,73 @@ export function recordingSender() {
 
 export type RecordingSender = ReturnType<typeof recordingSender>;
 
+/**
+ * An identity chain in a test: which addresses have code, and which (digest, signature) pairs each
+ * contract account's ERC-1271 accepts. It answers delegated-identity's check the way an EVM running
+ * it would: the check is an `eth_call` with no `to` whose data carries the account (a 32-byte
+ * word), the EIP-191 digest and the signature, and it returns one byte, 0x01 when the account
+ * accepted, 0x00 otherwise. It only checks that the three appear in the data, not their ABI
+ * layout, which is delegated-identity's. Every read is recorded; `fail()` makes every read reject, as an RPC
+ * that cannot be reached does.
+ */
+export function scriptedChain(chainId = 1) {
+	const code = new Map<string, `0x${string}`>();
+	const accepted = new Map<string, Set<string>>();
+	const reads: {method: 'getCode' | 'call'; address?: string; data?: string; gas?: bigint}[] = [];
+	let failing = false;
+	const word = (address: string) => address.slice(2).toLowerCase().padStart(64, '0');
+	const reader: ChainReader = {
+		chainId,
+		async getCode(address) {
+			reads.push({method: 'getCode', address: address.toLowerCase()});
+			if (failing) throw new Error('the RPC cannot be reached');
+			return code.get(address.toLowerCase()) ?? '0x';
+		},
+		async call({to, data, gas}) {
+			reads.push({method: 'call', data, gas});
+			if (failing) throw new Error('the RPC cannot be reached');
+			if (to !== undefined) throw new Error('expected a creation call');
+			const lower = data.toLowerCase();
+			for (const [account, pairs] of accepted) {
+				if (!lower.includes(word(account))) continue;
+				for (const pair of pairs) {
+					const [digest, signature] = pair.split('|');
+					if (lower.includes(digest.slice(2)) && lower.includes(signature.slice(2))) {
+						return '0x01';
+					}
+				}
+			}
+			return '0x00';
+		},
+	};
+	return {
+		reader,
+		reads,
+		/** the address has code (a deployed contract account, or a 7702 delegation) */
+		deploy(address: string) {
+			code.set(address.toLowerCase(), '0x6001');
+		},
+		/** the account's isValidSignature accepts this signature over this digest */
+		accept(account: {address: string; digest: string; ownershipSignature: string}) {
+			const pairs = accepted.get(account.address.toLowerCase()) ?? new Set<string>();
+			pairs.add(`${account.digest.toLowerCase()}|${account.ownershipSignature.toLowerCase()}`);
+			accepted.set(account.address.toLowerCase(), pairs);
+		},
+		/** the account no longer accepts anything (its owners changed, its key rotated) */
+		revoke(address: string) {
+			accepted.delete(address.toLowerCase());
+		},
+		fail(value = true) {
+			failing = value;
+		},
+		count(method: 'getCode' | 'call') {
+			return reads.filter((read) => read.method === method).length;
+		},
+	};
+}
+
+export type ScriptedChain = ReturnType<typeof scriptedChain>;
+
 /** What a platform gives the suite: a request function over an app built on these dependencies. */
 export type MakeApp = (deps: {
 	/** the database, schema applied, as remote-sql and as the libSQL client under it */
@@ -102,4 +170,8 @@ export type MakeApp = (deps: {
 	libsql: Client;
 	env: Record<string, string>;
 	sender: RecordingSender['send'];
+	/** the reader of every identity chain env IDENTITY_CHAINS configures (ServerOptions.getChainReader) */
+	getChainReader: (chain: {appOrigin: string; chainId: number; url: string}) => ChainReader;
+	/** the server's verification cache, on the test's clock (ServerOptions.verificationCache) */
+	verificationCache: VerificationCache;
 }) => Promise<{request: (path: string, init?: RequestInit) => Promise<Response>}>;

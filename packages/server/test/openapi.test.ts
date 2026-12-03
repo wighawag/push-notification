@@ -44,7 +44,7 @@ describe('the OpenAPI document, generated from the schemas that validate the API
 				'ownershipSignature',
 			);
 			expect(parameters(op, 'header')).toEqual(['SIGNATURE']);
-			expect(Object.keys(op.responses).sort()).toEqual(['200', '400', '401', '403']);
+			expect(Object.keys(op.responses).sort()).toEqual(['200', '400', '401', '403', '503']);
 			expect(responseKeys(op, 403)).toEqual(['success', 'errors']);
 		}
 		expect(responseKeys(operation('/api/register', 'post'), 200)).toEqual([

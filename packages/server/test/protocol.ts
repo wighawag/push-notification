@@ -91,6 +91,32 @@ export async function createIdentity(domain: string, options?: {signedForDomain?
 	};
 }
 
+/**
+ * An account whose authority is code (a Safe, a 4337 or post-quantum account), as an identity
+ * chain shows it: an address with code, and the EIP-191 digest of its publication message that
+ * its ERC-1271 `isValidSignature` is asked about. Its ownership signature is opaque bytes of any
+ * length (here longer than an ECDSA signature, as a Safe's or a post-quantum one is).
+ */
+export type ContractIdentity = Identity & {digest: `0x${string}`};
+
+export function createContractIdentity(
+	domain: string,
+	options?: {signatureBytes?: number; signedForDomain?: string},
+): ContractIdentity {
+	const address = hex(crypto.getRandomValues(new Uint8Array(20)));
+	const {signingPrivateKey, keySet} = newKeySet();
+	const ownershipSignature = hex(crypto.getRandomValues(new Uint8Array(options?.signatureBytes ?? 300)));
+	return {
+		address,
+		signingPrivateKey,
+		keySet,
+		ownershipSignature,
+		domain,
+		digest: hashMessage(publicationMessage(originOf(options?.signedForDomain ?? domain), keySet)),
+		signMessage: () => Promise.reject(new Error('a contract account has no key to sign with')),
+	};
+}
+
 export type RequestToSign = {serverOrigin: string; method: string; path: string; body: string; timestamp: number};
 
 export async function signRequest(request: RequestToSign, signingPrivateKey: Uint8Array): Promise<string> {

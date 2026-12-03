@@ -8,7 +8,8 @@ Set the secrets with `wrangler -e production secret put <NAME>`:
 
 - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`: the Web Push keys, and `VAPID_SUBJECT` (optional) the contact push services are given;
 - `PUSH_TOKENS`: `<domain>:<sha256 hex of the token>`, comma separated, one per calling service;
-- `PUBLIC_ORIGIN` (optional): the origin request signatures name, when the worker is reached under another host than its request URL's.
+- `PUBLIC_ORIGIN` (optional): the origin request signatures name, when the worker is reached under another host than its request URL's;
+- `IDENTITY_CHAINS` (optional) and the other `IDENTITY_*` variables: each app domain's identity chain, where contract accounts prove themselves (see the repo README, "Contract accounts"). The verification cache lives in the isolate's memory.
 
 ## Deploy, and after every upgrade
 

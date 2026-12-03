@@ -14,6 +14,7 @@ const logger = logs('push-notification-server');
 
 export type {Env};
 export type {ServerOptions, PushSender, PushSendResult, Subscription} from './types.js';
+export type {ChainReaderFactory, IdentityChain} from './auth/identity-chains.js';
 export type {
 	Push,
 	SubscriptionRegistration,

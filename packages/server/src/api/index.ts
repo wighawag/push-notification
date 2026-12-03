@@ -5,6 +5,7 @@ import {Env} from '../env.js';
 import {logs} from 'named-logs';
 import {fromDomainToOrigin, REQUEST_SIGNATURE_HEADER, verifyRequest} from 'delegated-identity';
 import {authorizeDomain, bearerToken} from '../auth/tokens.js';
+import {identityConfigKey, identityVerification, type IdentityVerification} from '../auth/identity-chains.js';
 import {validate} from '../validation.js';
 import {apiRoutes} from './routes.js';
 import type {
@@ -28,7 +29,7 @@ const CLAIM_TIMEOUT_MS = 60_000;
 const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
 
-function refuse(c: Context, status: 400 | 401 | 403, message: string) {
+function refuse(c: Context, status: 400 | 401 | 403 | 503, message: string) {
 	const error: ErrorResult = {success: false, errors: [{message}]};
 	return c.json(error, status);
 }
@@ -73,10 +74,14 @@ const cacheRawBody: MiddlewareHandler = async (c, next) => {
  * refusal to answer with: 401 without a signature or outside its minute, 400
  * malformed (the header, a key of the key set, or the ownership signature),
  * 403 when they do not prove `address` for this server, route, body, key set
- * and app. The app origin is the one `domain` names, passed as it is.
+ * and app, 503 when the app's identity chain could not be read (never a
+ * refusal: the account may well be authorized). The app origin is the one
+ * `domain` names, passed as it is. On a domain with an identity chain, an
+ * account with code proves itself there (ERC-1271); without one, `ecrecover` only.
  */
 async function proveAccount(
 	c: Context<{Bindings: Env}>,
+	identity: IdentityVerification,
 	claim: {address: string; domain: string; keySet: PublicKeySet; ownershipSignature: `0x${string}`},
 ): Promise<{address: string; origin: string} | Response> {
 	const requestSignature = c.req.header(REQUEST_SIGNATURE_HEADER);
@@ -85,18 +90,25 @@ async function proveAccount(
 	}
 	const url = new URL(c.req.url);
 	const origin = appOrigin(claim.domain);
-	const verified = await verifyRequest({
-		serverOrigin: serverOrigin(c),
-		method: c.req.method,
-		path: url.pathname + url.search,
-		body: await c.req.text(),
-		signature: requestSignature,
-		appOrigin: origin,
-		address: claim.address,
-		keySet: claim.keySet,
-		ownershipSignature: claim.ownershipSignature,
-	});
+	const chain = identity.chainOf(origin);
+	const verified = await verifyRequest(
+		{
+			serverOrigin: serverOrigin(c),
+			method: c.req.method,
+			path: url.pathname + url.search,
+			body: await c.req.text(),
+			signature: requestSignature,
+			appOrigin: origin,
+			address: claim.address,
+			keySet: claim.keySet,
+			ownershipSignature: claim.ownershipSignature,
+		},
+		chain ? {chain, policy: identity.policy, gas: identity.gas, cache: identity.cache} : undefined,
+	);
 	if (!verified.ok) {
+		if (verified.reason === 'unavailable') {
+			return refuse(c, 503, `the identity chain of ${origin} could not be reached: try again`);
+		}
 		return verified.reason === 'malformed'
 			? refuse(c, 400, 'a signature is malformed')
 			: verified.reason === 'expired'
@@ -107,11 +119,29 @@ async function proveAccount(
 }
 
 export function getAPI(options: ServerOptions) {
+	// one per server (process or isolate), so the cache and each reader's chain check outlive a
+	// request; rebuilt only if the identity configuration changes
+	let identity: {key: string; verification: IdentityVerification} | undefined;
+	function identityOf(c: Context<{Bindings: Env}>): IdentityVerification {
+		const env = c.get('config').env;
+		const key = identityConfigKey(env);
+		if (identity?.key !== key) {
+			identity = {
+				key,
+				verification: identityVerification(env, {
+					getChainReader: options.getChainReader,
+					cache: options.verificationCache,
+				}),
+			};
+		}
+		return identity.verification;
+	}
+
 	const app = new Hono<{Bindings: Env}>()
 		.use(setup({serverOptions: options}))
 		.post(apiRoutes.register.path, cacheRawBody, validate('json', apiRoutes.register.json), async (c) => {
 			const registration = c.req.valid('json');
-			const proven = await proveAccount(c, registration);
+			const proven = await proveAccount(c, identityOf(c), registration);
 			if (proven instanceof Response) {
 				return proven;
 			}
@@ -125,7 +155,7 @@ export function getAPI(options: ServerOptions) {
 		})
 		.post(apiRoutes.unregister.path, cacheRawBody, validate('json', apiRoutes.unregister.json), async (c) => {
 			const removal = c.req.valid('json');
-			const proven = await proveAccount(c, removal);
+			const proven = await proveAccount(c, identityOf(c), removal);
 			if (proven instanceof Response) {
 				return proven;
 			}
