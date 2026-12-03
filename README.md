@@ -38,7 +38,7 @@ IDENTITY_CHAINS="game.example=8453@https://base.example/rpc/KEY, other.example=1
 - `<domain>=<chainId>@<rpcUrl>`, comma or newline separated, the domain written as an origin is (lowercase, no default port). The RPC must be on `chainId`: it is checked once, and on a mismatch every registration on the domain answers 503 (and is logged).
 - A domain not listed is verified as before: `ecrecover` only, a contract account refused.
 - On a listed domain the address's code decides: no code, `ecrecover` must give the address; code, only its ERC-1271 answer counts (no `ecrecover` fallback).
-- `/register` and `/unregister` answer **503** when the chain cannot be read: retry later. It never means refused.
+- `/register` and `/unregister` answer **503** when the chain cannot be read: retry later. It never means refused. This holds for every account on a listed domain, accounts without code included, since whether an address has code is read from the chain too: a listed domain's registrations depend on its RPC.
 - `IDENTITY_CALL_GAS` (default 30,000,000) is the gas limit of every `eth_call`: a post-quantum signature check costs millions, and the RPC must allow it.
 - `IDENTITY_POLICY`: `ecdsa-accepted` (default), or `ecdsa-rejected` once the protocol deactivates ECDSA, when an account without code can no longer prove itself on a listed domain.
 
