@@ -2,6 +2,7 @@
 // `describeAPI` with a function building its app; nothing here opens a port.
 import {beforeEach, describe, expect, it} from 'vitest';
 import {
+	createContractIdentity,
 	createIdentity,
 	legacyPublicationMessage,
 	newKeySet,
@@ -15,8 +16,18 @@ import {
 	type Identity,
 	type SubscriptionJSON,
 } from './protocol.js';
-import {DOMAIN_A, DOMAIN_B, TOKEN_A, TOKEN_B, freshDatabase, recordingSender, testEnv} from './harness.js';
-import type {MakeApp, RecordingSender} from './harness.js';
+import {
+	DOMAIN_A,
+	DOMAIN_B,
+	TOKEN_A,
+	TOKEN_B,
+	freshDatabase,
+	recordingSender,
+	scriptedChain,
+	testEnv,
+} from './harness.js';
+import type {MakeApp, RecordingSender, ScriptedChain} from './harness.js';
+import {createVerificationCache} from 'delegated-identity';
 
 const message = {web_push: 8030, notification: {title: 'A new greeting', navigate: 'https://game-a.example/'}};
 
@@ -24,11 +35,33 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 	describe(`${platform}: the push notification API`, () => {
 		let request: (path: string, init?: RequestInit) => Promise<Response>;
 		let sender: RecordingSender;
+		/** the identity chain of every domain IDENTITY_CHAINS lists, and the readers made of it */
+		let chain: ScriptedChain;
+		let readersMade: {appOrigin: string; chainId: number; url: string}[];
+		/** the verification cache's clock, in ms */
+		let clock: number;
+
+		/** Builds the app (a fresh database) on the test env plus `env`. */
+		async function serve(env: Record<string, string> = {}) {
+			sender = recordingSender();
+			chain = scriptedChain();
+			readersMade = [];
+			clock = 1_000_000;
+			const app = await makeApp({
+				...(await freshDatabase()),
+				env: {...(await testEnv()), ...env},
+				sender: sender.send,
+				getChainReader: (configured) => {
+					readersMade.push(configured);
+					return chain.reader;
+				},
+				verificationCache: createVerificationCache({now: () => clock}),
+			});
+			request = app.request;
+		}
 
 		beforeEach(async () => {
-			sender = recordingSender();
-			const app = await makeApp({...(await freshDatabase()), env: await testEnv(), sender: sender.send});
-			request = app.request;
+			await serve();
 		});
 
 		async function register(identity: Identity, subscription: SubscriptionJSON = newSubscription()) {
@@ -576,6 +609,199 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					headers: {Authorization: `Bearer ${TOKEN_B}`},
 				});
 				expect(other.status).toBe(403);
+			});
+		});
+
+		describe('without an identity chain: verified as before any chain existed', () => {
+			it('registers an account without code and never makes or reads a chain', async () => {
+				await register(await createIdentity(DOMAIN_A));
+				expect(readersMade).toEqual([]);
+				expect(chain.reads).toEqual([]);
+			});
+
+			it('refuses a contract account, reading no chain (its signature, not an ECDSA one, is malformed to ecrecover: 400)', async () => {
+				const safe = createContractIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				const response = await request('/api/register', await registration(safe, newSubscription()));
+				expect(response.status).toBe(400);
+				expect(chain.reads).toEqual([]);
+			});
+		});
+
+		describe('with an identity chain: an account with code proves itself there (ERC-1271)', () => {
+			const PROOF_TTL_MS = 600_000;
+			const REFUSAL_TTL_MS = 5_000;
+			const CODE_TTL_MS = 300_000;
+
+			beforeEach(async () => {
+				await serve({IDENTITY_CHAINS: `${DOMAIN_A}=1@https://rpc.invalid/key`});
+			});
+
+			async function status(identity: Identity, subscription = newSubscription()) {
+				return (await request('/api/register', await registration(identity, subscription))).status;
+			}
+
+			it('makes one reader, for the configured domain, on the configured chain', async () => {
+				await register(await createIdentity(DOMAIN_A));
+				expect(readersMade).toEqual([{appOrigin: originOf(DOMAIN_A), chainId: 1, url: 'https://rpc.invalid/key'}]);
+			});
+
+			it('registers an account without code after one getCode, and reuses it within its lifetime', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				await register(alice);
+				expect(chain.count('getCode')).toBe(1);
+				expect(chain.count('call')).toBe(0);
+				await register(alice);
+				expect(chain.count('getCode')).toBe(1);
+				clock += CODE_TTL_MS + 1;
+				await register(alice);
+				expect(chain.count('getCode')).toBe(2);
+			});
+
+			it("registers a contract account its code accepts, asking about the publication's EIP-191 digest and the signature, with 30M gas", async () => {
+				const safe = createContractIdentity(DOMAIN_A, {signatureBytes: 2000});
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				const subscription = newSubscription();
+				expect(await status(safe, subscription)).toBe(200);
+				const call = chain.reads.find((read) => read.method === 'call')!;
+				expect(call.data).toContain(safe.digest.slice(2));
+				expect(call.data).toContain(safe.ownershipSignature.slice(2));
+				expect(call.gas).toBe(30_000_000n);
+				const check = await request(
+					`/api/registered/${safe.address}/${DOMAIN_A}/${encodeURIComponent(subscription.endpoint)}`,
+				);
+				expect(await check.json()).toMatchObject({registered: true});
+			});
+
+			it("still checks the request signature of a contract account's every request", async () => {
+				const safe = createContractIdentity(DOMAIN_A);
+				const mallory = await createIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				expect(await status(safe)).toBe(200);
+				const replayed = await request('/api/register', await registration(safe, newSubscription(), {signer: mallory}));
+				expect(replayed.status).toBe(403);
+			});
+
+			it('refuses (403) a contract account whose code does not accept the proof, with no ecrecover fallback', async () => {
+				const safe = createContractIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				expect(await status(safe)).toBe(403);
+
+				// an account that moved to code: its old key's proof is no longer enough
+				const upgraded = await createIdentity(DOMAIN_A);
+				chain.deploy(upgraded.address);
+				expect(await status(upgraded)).toBe(403);
+			});
+
+			it('refuses a proof the contract account made for another domain', async () => {
+				const safe = createContractIdentity(DOMAIN_A, {signedForDomain: DOMAIN_B});
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				expect(await status(safe)).toBe(403);
+			});
+
+			it('keeps a refusal only seconds: a newly approved account gets in', async () => {
+				const safe = createContractIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				expect(await status(safe)).toBe(403);
+				chain.accept(safe);
+				expect(await status(safe)).toBe(403);
+				clock += REFUSAL_TTL_MS + 1;
+				expect(await status(safe)).toBe(200);
+			});
+
+			it('reuses an acceptance for its lifetime, the revocation latency, then asks again', async () => {
+				const safe = createContractIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				expect(await status(safe)).toBe(200);
+				chain.revoke(safe.address);
+				clock += PROOF_TTL_MS - 1;
+				expect(await status(safe)).toBe(200);
+				expect(chain.count('call')).toBe(1);
+				clock += 2;
+				expect(await status(safe)).toBe(403);
+				expect(chain.count('call')).toBe(2);
+			});
+
+			it('answers 503, never 403, when the chain cannot be read, and does not keep that answer', async () => {
+				const safe = createContractIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				chain.fail();
+				const response = await request('/api/register', await registration(safe, newSubscription()));
+				expect(response.status).toBe(503);
+				expect(await response.json()).toMatchObject({success: false});
+				const alice = await createIdentity(DOMAIN_A);
+				expect(await status(alice)).toBe(503);
+				chain.fail(false);
+				expect(await status(safe)).toBe(200);
+				expect(await status(alice)).toBe(200);
+			});
+
+			it('proves an unregistration the same way', async () => {
+				const safe = createContractIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				const subscription = newSubscription();
+				expect(await status(safe, subscription)).toBe(200);
+				const response = await request('/api/unregister', await removal(safe, subscription.endpoint));
+				expect(response.status).toBe(200);
+				expect(await response.json()).toMatchObject({unregistered: true});
+			});
+
+			it('verifies a domain not listed as before: a contract account there is refused, reading no chain', async () => {
+				const safe = createContractIdentity(DOMAIN_B);
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				expect(await status(safe)).toBe(400);
+				await register(await createIdentity(DOMAIN_B));
+				expect(chain.reads).toEqual([]);
+			});
+		});
+
+		describe('IDENTITY_CHAINS and the identity variables', () => {
+			it("passes IDENTITY_CALL_GAS on the account's check", async () => {
+				await serve({IDENTITY_CHAINS: `${DOMAIN_A}=1@https://rpc.invalid`, IDENTITY_CALL_GAS: '50000000'});
+				const safe = createContractIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				await register(safe);
+				expect(chain.reads.find((read) => read.method === 'call')!.gas).toBe(50_000_000n);
+			});
+
+			it('under ecdsa-rejected, refuses an account without code on a domain with an identity chain, and only there', async () => {
+				await serve({IDENTITY_CHAINS: `${DOMAIN_A}=1@https://rpc.invalid`, IDENTITY_POLICY: 'ecdsa-rejected'});
+				const alice = await createIdentity(DOMAIN_A);
+				expect((await request('/api/register', await registration(alice, newSubscription()))).status).toBe(403);
+				const safe = createContractIdentity(DOMAIN_A);
+				chain.deploy(safe.address);
+				chain.accept(safe);
+				await register(safe);
+				await register(await createIdentity(DOMAIN_B));
+			});
+
+			it('reads no other identity variable without an identity chain: nothing changes for a server that has none', async () => {
+				await serve({IDENTITY_POLICY: 'ecdsa-maybe', IDENTITY_CALL_GAS: 'lots', IDENTITY_PROOF_TTL_SECONDS: '10m'});
+				await register(await createIdentity(DOMAIN_A));
+			});
+
+			it('fails loudly (500) on a malformed configuration, rather than verifying without a chain', async () => {
+				const chains = `${DOMAIN_A}=1@https://rpc.invalid`;
+				for (const env of [
+					{IDENTITY_CHAINS: `${DOMAIN_A}=https://rpc.invalid`},
+					{IDENTITY_CHAINS: `${DOMAIN_A}=1@https://a.invalid, ${DOMAIN_A}=2@https://b.invalid`},
+					{IDENTITY_CHAINS: chains, IDENTITY_POLICY: 'ecdsa-maybe'},
+					{IDENTITY_CHAINS: chains, IDENTITY_CALL_GAS: 'lots'},
+				]) {
+					await serve(env);
+					const alice = await createIdentity(DOMAIN_A);
+					const response = await request('/api/register', await registration(alice, newSubscription()));
+					expect(response.status, JSON.stringify(env)).toBe(500);
+				}
 			});
 		});
 

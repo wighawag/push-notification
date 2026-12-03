@@ -2,6 +2,8 @@ import {Context} from 'hono';
 import {RemoteSQL} from 'remote-sql';
 import {Env} from './env.js';
 import {Urgency} from './web-push/types.js';
+import type {VerificationCache} from 'delegated-identity';
+import type {ChainReaderFactory} from './auth/identity-chains.js';
 
 export type Subscription = {
 	endpoint: string;
@@ -25,4 +27,14 @@ export type ServerOptions = {
 	getEnv: (c: Context<{Bindings: Env}>) => Env;
 	/** Defaults to Web Push signed with the env's VAPID keys. */
 	getPushSender?: (env: Env) => PushSender;
+	/**
+	 * Builds the reader of an identity chain configured in env IDENTITY_CHAINS.
+	 * Defaults to delegated-identity's JSON-RPC reader over `fetch`.
+	 */
+	getChainReader?: ChainReaderFactory;
+	/**
+	 * The cache of chain reads and contract verdicts. Defaults to one per server,
+	 * with env's IDENTITY_*_TTL_SECONDS lifetimes.
+	 */
+	verificationCache?: VerificationCache;
 };

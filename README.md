@@ -10,7 +10,7 @@ Mounted under `/api`.
 
 | Route | Who calls it | What it needs |
 |---|---|---|
-| `POST /register` `{address, domain, subscription, keySet, ownershipSignature, replaceOtherAccounts?}` | the app, in the browser | `keySet` (`{signing: {publicKey}, encryption: {publicKey}}`: the account's Ed25519 signing key and X25519 encryption key), the `SIGNATURE` header (the signing key's Ed25519 signature over the request envelope: this server's origin, the route, a timestamp, the body; `<timestamp>:<signing key>:<signature>`) and `ownershipSignature` (the wallet's EIP-191 signature over the publication message naming both keys for the app's origin), all from [delegated-identity](https://github.com/wighawag/delegated-identity) 0.2 |
+| `POST /register` `{address, domain, subscription, keySet, ownershipSignature, replaceOtherAccounts?}` | the app, in the browser | `keySet` (`{signing: {publicKey}, encryption: {publicKey}}`: the account's Ed25519 signing key and X25519 encryption key), the `SIGNATURE` header (the signing key's Ed25519 signature over the request envelope: this server's origin, the route, a timestamp, the body; `<timestamp>:<signing key>:<signature>`) and `ownershipSignature` (the wallet's EIP-191 signature over the publication message naming both keys for the app's origin), all from [delegated-identity](https://github.com/wighawag/delegated-identity) 0.3; for a contract account, its ERC-1271 signature (see "Contract accounts") |
 | `POST /unregister` `{address, domain, endpoint, keySet, ownershipSignature}` | the app, at logout or an account switch | signed as `/register`; removes that account's subscription only |
 | `GET /registered/:address/:domain/:subscriptionID` | the app, about its own subscription | nothing |
 | `GET /accounts/:domain/:subscriptionID` | the app, about its own subscription: which accounts it is registered for | nothing; answers `{accounts}` |
@@ -27,6 +27,31 @@ The operator configures the domain tokens by their SHA-256, `PUSH_TOKENS="<domai
 printf %s "$TOKEN" | sha256sum | cut -d' ' -f1
 ```
 
+## Contract accounts
+
+An account whose authority is code (a Safe, a 4337 or 7702 account, a post-quantum account) cannot sign with `ecrecover`: it proves its key set with ERC-1271 `isValidSignature` (or ERC-6492 before it is deployed), on its app's **identity chain**. Each app domain has at most one, chosen by the operator, never by the request (delegated-identity's `verifyRequest` with a `chain`):
+
+```sh
+IDENTITY_CHAINS="game.example=8453@https://base.example/rpc/KEY, other.example=10@https://op.example/rpc"
+```
+
+- `<domain>=<chainId>@<rpcUrl>`, comma or newline separated, the domain written as an origin is (lowercase, no default port). The RPC must be on `chainId`: it is checked once, and on a mismatch every registration on the domain answers 503 (and is logged).
+- A domain not listed is verified as before: `ecrecover` only, a contract account refused.
+- On a listed domain the address's code decides: no code, `ecrecover` must give the address; code, only its ERC-1271 answer counts (no `ecrecover` fallback).
+- `/register` and `/unregister` answer **503** when the chain cannot be read: retry later. It never means refused. This holds for every account on a listed domain, accounts without code included, since whether an address has code is read from the chain too: a listed domain's registrations depend on its RPC.
+- `IDENTITY_CALL_GAS` (default 30,000,000) is the gas limit of every `eth_call`: a post-quantum signature check costs millions, and the RPC must allow it.
+- `IDENTITY_POLICY`: `ecdsa-accepted` (default), or `ecdsa-rejected` once the protocol deactivates ECDSA, when an account without code can no longer prove itself on a listed domain.
+
+The cache (in memory, per process or isolate) has lifetimes that are **security parameters**:
+
+| Variable | Default | What it bounds |
+|---|---|---|
+| `IDENTITY_PROOF_TTL_SECONDS` | 600 | how long a contract account's accepted proof is reused: **the revocation latency for contract accounts**. After a Safe removes the owners who signed, or an account rotates its key, the old proof is still accepted for up to this long. |
+| `IDENTITY_CODE_TTL_SECONDS` | 300 | how long whether an address has code is reused: how late an account's move to code (a deployment, a 7702 delegation) is noticed, its old ECDSA key accepted until then. |
+| `IDENTITY_REFUSAL_TTL_SECONDS` | 5 | how long a contract account's refusal is reused, short so a newly approved account is not locked out. An unreachable chain is never cached. |
+
+The request signature is checked on every request; only the ownership proof is cached.
+
 ## Licenses
 
 The server and its platforms are AGPL-3.0 (the repo's `LICENSE`); the browser client, `packages/subscription-client`, is MIT, since apps import it.
@@ -35,9 +60,11 @@ The server and its platforms are AGPL-3.0 (the repo's `LICENSE`); the browser cl
 
 A holder of a domain token can push as often as it likes: callers are trusted services, and rate limiting is theirs (the trigger service bounds by rate, etherfold ADR-0011).
 
+`/register` and `/unregister` are not rate limited either. On a domain with an identity chain, each request with a fresh signature for an address with code costs one `eth_call` of up to `IDENTITY_CALL_GAS` (refusals are cached per signature), so a spammer can exhaust the RPC's quota and make the domain's registrations answer 503: rate-limit these routes in front of the server (a proxy, or Cloudflare's rate limiting rules) when an identity chain is configured.
+
 ## Platforms
 
-- `platforms/nodejs`: a Node.js process on libSQL (`DB` a libSQL URL, `PORT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `PUSH_TOKENS`, `PUBLIC_ORIGIN`; see its `.env.default`), and `createNodeServer` for the app in process.
+- `platforms/nodejs`: a Node.js process on libSQL (`DB` a libSQL URL, `PORT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `PUSH_TOKENS`, `PUBLIC_ORIGIN`, the `IDENTITY_*` variables; see its `.env.default`), and `createNodeServer` for the app in process.
 - `platforms/cf-worker`: a Cloudflare Worker on D1.
 
 ## Getting Started

@@ -27,3 +27,5 @@ await push.disable(); // unregisters it for the account; other accounts on this 
 By default a browser can be registered for several accounts of the app, each notified, so switching account and enabling again adds the new one. `replaceOtherAccounts` (on the store, or per `enable()` call) makes the browser the current account's alone: its registrations for the app's other accounts are removed in the same transaction. `otherAccounts` lets the app say that this browser is notified for another account and offer to switch it.
 
 Pushes are sent by a service holding the domain's token (`POST /api/push`), never by the page.
+
+A failed `enable()` or `disable()` throws (and sets `error`) with the server's status in the message. A 503 means the server could not reach the app's identity chain to check a contract account (a Safe, a smart or post-quantum account): it is not a refusal, so retry later. The ownership signature of such an account is its ERC-1271 signature, any length, and passes through the client unchanged.

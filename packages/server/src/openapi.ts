@@ -14,6 +14,7 @@ const statusDescriptions = {
 	403: 'the proofs or the token are for another account or domain',
 	409: 'another request with the same Idempotency-Key is still sending: retry later',
 	502: 'a send to a push service failed: retry with the same Idempotency-Key',
+	503: "the app's identity chain could not be read to verify a contract account: retry later",
 } as const;
 
 type RouteDescription = {
@@ -23,7 +24,7 @@ type RouteDescription = {
 	json?: StandardSchemaV1;
 	param?: StandardSchemaV1;
 	response: StandardSchemaV1;
-	refusals?: readonly (400 | 401 | 403)[];
+	refusals?: readonly (400 | 401 | 403 | 503)[];
 	alsoAnswer?: readonly (409 | 502)[];
 	headers?: readonly Header[];
 };

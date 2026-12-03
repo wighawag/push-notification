@@ -48,7 +48,7 @@ export const apiRoutes = {
 			"Records the subscription for the account in the app, proven by the account's two signatures. With `replaceOtherAccounts`, the same transaction removes the endpoint's registrations for every other account of the app (one account per device).",
 		json: SubscriptionRegistrationSchema,
 		response: RegistrationResultSchema,
-		refusals: [400, 401, 403],
+		refusals: [400, 401, 403, 503],
 		headers: [signatureHeader],
 	},
 	unregister: {
@@ -58,7 +58,7 @@ export const apiRoutes = {
 			'Removes the subscription (its endpoint) registered for the account in the app, proven as /register is.',
 		json: SubscriptionRemovalSchema,
 		response: RemovalResultSchema,
-		refusals: [400, 401, 403],
+		refusals: [400, 401, 403, 503],
 		headers: [signatureHeader],
 	},
 	subscriptionCheck: {
