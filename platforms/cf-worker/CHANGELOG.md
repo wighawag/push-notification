@@ -1,5 +1,12 @@
 # @push-notification/cf-worker
 
+## 0.3.2
+
+### Patch Changes
+
+- Updated dependencies [36e4a44]
+  - @push-notification/server@0.4.1
+
 ## 0.3.1
 
 ### Patch Changes
