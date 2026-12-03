@@ -60,6 +60,8 @@ The server and its platforms are AGPL-3.0 (the repo's `LICENSE`); the browser cl
 
 A holder of a domain token can push as often as it likes: callers are trusted services, and rate limiting is theirs (the trigger service bounds by rate, etherfold ADR-0011).
 
+`/register` and `/unregister` are not rate limited either. On a domain with an identity chain, each request with a fresh signature for an address with code costs one `eth_call` of up to `IDENTITY_CALL_GAS` (refusals are cached per signature), so a spammer can exhaust the RPC's quota and make the domain's registrations answer 503: rate-limit these routes in front of the server (a proxy, or Cloudflare's rate limiting rules) when an identity chain is configured.
+
 ## Platforms
 
 - `platforms/nodejs`: a Node.js process on libSQL (`DB` a libSQL URL, `PORT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `PUSH_TOKENS`, `PUBLIC_ORIGIN`, the `IDENTITY_*` variables; see its `.env.default`), and `createNodeServer` for the app in process.
