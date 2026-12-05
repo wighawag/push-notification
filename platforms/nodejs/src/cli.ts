@@ -5,7 +5,13 @@ import type {Env} from '@push-notification/server';
 import {loadCliEnv} from './env.js';
 import {createNodeServer} from './index.js';
 
-loadCliEnv();
+try {
+	loadCliEnv();
+} catch (err) {
+	// an env file ldenv refuses: its message names the file and the line
+	console.error(`push-notification-server: ${(err as Error).message}`);
+	process.exit(1);
+}
 
 const {values} = parseArgs({options: {port: {type: 'string', short: 'p'}}});
 const env = process.env as Env & {DB?: string; PORT?: string};

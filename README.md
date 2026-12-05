@@ -65,7 +65,7 @@ A holder of a domain token can push as often as it likes: callers are trusted se
 
 ## Platforms
 
-- `platforms/nodejs`: a Node.js process on libSQL (`DB` a libSQL URL, `PORT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `PUSH_TOKENS`, `PUBLIC_ORIGIN`, the `IDENTITY_*` variables; see its `.env.default`), and `createNodeServer` for the app in process.
+- `platforms/nodejs`: a Node.js process on libSQL (`DB` a libSQL URL, `PORT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `PUSH_TOKENS`, `PUBLIC_ORIGIN`, the `IDENTITY_*` variables; see its `.env.default`; the CLI reads them from the process env, then `.env` and `.env.local` in the working directory with [ldenv](https://github.com/wighawag/ldenv) 0.10, so `LDENV_EXTRA_FILES` and `MODE` apply), and `createNodeServer` for the app in process.
 - `platforms/cf-worker`: a Cloudflare Worker on D1.
 
 ## Getting Started
