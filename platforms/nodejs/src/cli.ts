@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-import path from 'node:path';
 import {parseArgs} from 'node:util';
 import {serve} from '@hono/node-server';
-import {loadEnv} from 'ldenv';
 import type {Env} from '@push-notification/server';
+import {loadCliEnv} from './env.js';
 import {createNodeServer} from './index.js';
 
-loadEnv({defaultEnvFile: path.join(import.meta.dirname, '../.env.default')});
+loadCliEnv();
 
 const {values} = parseArgs({options: {port: {type: 'string', short: 'p'}}});
 const env = process.env as Env & {DB?: string; PORT?: string};
