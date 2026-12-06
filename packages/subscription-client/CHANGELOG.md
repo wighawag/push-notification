@@ -1,5 +1,11 @@
 # @push-notification/client
 
+## 0.3.3
+
+### Patch Changes
+
+- 2846f58: Released from CI (`.github/workflows/release.yml`) with npm provenance; each package names its repository.
+
 ## 0.3.2
 
 ### Patch Changes
