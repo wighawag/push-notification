@@ -16,7 +16,8 @@ name: release
 # repo + this workflow FILENAME (`release.yml`) once it is registered as a
 # trusted publisher in the settings of each published package
 # (@push-notification/server, @push-notification/client,
-# @push-notification/cli, @push-notification/cf-worker) on npmjs.com. The
+# @push-notification/cli) on npmjs.com; @push-notification/cf-worker is private:
+# it is deployed with wrangler, never published. The
 # handshake needs `id-token: write`, Node >= 22 and a pnpm that speaks OIDC;
 # publishes are stamped with provenance.
 #
