@@ -1,5 +1,11 @@
 # push-notification-service-server
 
+## 0.4.2
+
+### Patch Changes
+
+- 2846f58: Released from CI (`.github/workflows/release.yml`) with npm provenance; each package names its repository.
+
 ## 0.4.1
 
 ### Patch Changes
