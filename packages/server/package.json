@@ -3,6 +3,11 @@
   "version": "0.4.1",
   "description": "push notification server",
   "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wighawag/push-notification-server.git",
+    "directory": "packages/server"
+  },
   "publishConfig": {
     "access": "public"
   },

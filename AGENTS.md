@@ -26,6 +26,10 @@ The routes are used by services outside this repo (the trigger service, jolly-ro
 
 `pnpm --filter @push-notification/cli start` (after `pnpm build`) serves on `PORT` (34005) with `DB` a libSQL URL; `pnpm start` runs the whole dev stack in zellij. Stop what you start.
 
+## Releasing
+
+Only `.github/workflows/release.yml` publishes: it opens a "Version Packages" pull request from the pending changesets, and merging it runs `pnpm release:ci` (the checks of test.yml, which are the gate above with the root's prettier too, then `changeset publish`) with npm trusted publishing. Never publish from a checkout, except a new package's first version (the workflow's header says why).
+
 ## Git transitions
 
 When dispatched to build a work task, do no git: the runner or the human owns every commit, push and `work/` move.

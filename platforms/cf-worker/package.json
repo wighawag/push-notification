@@ -1,6 +1,11 @@
 {
   "name": "@push-notification/cf-worker",
   "version": "0.3.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wighawag/push-notification-server.git",
+    "directory": "platforms/cf-worker"
+  },
   "publishConfig": {
     "access": "public"
   },

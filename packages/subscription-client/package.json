@@ -3,6 +3,11 @@
   "version": "0.3.2",
   "description": "the browser side of @push-notification/server: a Svelte-compatible store of whether an account receives push on this device, and enable / disable",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wighawag/push-notification-server.git",
+    "directory": "packages/subscription-client"
+  },
   "publishConfig": {
     "access": "public"
   },
