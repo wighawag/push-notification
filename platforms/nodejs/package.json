@@ -4,7 +4,7 @@
   "description": "push-notification-server as a Node.js process on libSQL: the push-notification-server CLI",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wighawag/push-notification-server.git",
+    "url": "git+https://github.com/wighawag/push-notification.git",
     "directory": "platforms/nodejs"
   },
   "publishConfig": {

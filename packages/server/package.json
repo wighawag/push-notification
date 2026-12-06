@@ -5,7 +5,7 @@
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wighawag/push-notification-server.git",
+    "url": "git+https://github.com/wighawag/push-notification.git",
     "directory": "packages/server"
   },
   "publishConfig": {

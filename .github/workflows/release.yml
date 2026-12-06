@@ -13,7 +13,8 @@ name: release
 # the packed tarballs first.
 #
 # Auth is npm Trusted Publishing (OIDC): NO NPM_TOKEN secret. npm trusts this
-# repo + this workflow FILENAME (`release.yml`) once it is registered as a
+# repo (on GitHub `wighawag/push-notification`, whatever the checkout is called)
+# + this workflow FILENAME (`release.yml`) once it is registered as a
 # trusted publisher in the settings of each published package
 # (@push-notification/server, @push-notification/client,
 # @push-notification/cli) on npmjs.com; @push-notification/cf-worker is private:
