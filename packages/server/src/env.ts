@@ -10,9 +10,12 @@ export type Env = {
 	 */
 	PUSH_TOKENS?: string;
 	/**
-	 * The contact push services are given in the VAPID claim (`mailto:` or an
-	 * https URL), so the operator of a push service can reach this server's.
-	 * Defaults to mailto:notifications@etherplay.io.
+	 * The contact push services are given in the VAPID claim, so the operator
+	 * of a push service can reach this server's: `mailto:<email at a dotted
+	 * domain>` or `https://<dotted host>`, trimmed. Defaults to
+	 * mailto:notifications@etherplay.io. A malformed one fails every push
+	 * (status 0, its message naming VAPID_SUBJECT) without sending: Apple would
+	 * refuse it with a bare 403 BadJwtToken.
 	 */
 	VAPID_SUBJECT?: string;
 	/**
