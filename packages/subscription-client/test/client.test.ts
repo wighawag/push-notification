@@ -19,7 +19,7 @@ async function sha256Hex(text: string) {
 }
 
 let devices = 0;
-function fakeBrowser(options?: {deny?: boolean}) {
+function fakeBrowser(options?: {deny?: boolean; noSubscription?: boolean}) {
 	let subscription: {endpoint: string; toJSON(): unknown} | null = null;
 	let permission: NotificationPermission = 'default';
 	const registration = {
@@ -31,6 +31,10 @@ function fakeBrowser(options?: {deny?: boolean}) {
 					throw new Error('NotAllowedError');
 				}
 				permission = 'granted';
+				if (options?.noSubscription) {
+					// Firefox for Android without a push service (Mozilla bug 1807382): resolves with null
+					return null;
+				}
 				const endpoint = `https://push.invalid/device-${++devices}`;
 				subscription = {
 					endpoint,
@@ -222,6 +226,17 @@ describe('createPushNotifications, against the server in process', () => {
 		const state = await until(notifications, settled);
 		expect(state.status).toBe('denied');
 		expect(state.error).toBeInstanceOf(Error);
+	});
+
+	it('says so when the browser resolves its subscription with null (Firefox for Android), and stays off', async () => {
+		const browser = fakeBrowser({noSubscription: true});
+		const {notifications} = client(writable(account()), browser);
+		await until(notifications, settled);
+		await notifications.enable();
+		const state = await until(notifications, settled);
+		expect(state.status).toBe('off');
+		expect(state.error).toBeInstanceOf(Error);
+		expect(String(state.error)).toContain('this browser could not get a push subscription');
 	});
 
 	it('follows an account switch: one browser, each account enabled and disabled on its own', async () => {

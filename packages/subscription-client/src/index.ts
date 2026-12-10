@@ -294,6 +294,10 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 						userVisibleOnly: true,
 						applicationServerKey: base64UrlToBytes(options.vapidPublicKey) as BufferSource,
 					});
+					if (!subscription) {
+						// Firefox for Android resolves with null when it gets no subscription (Mozilla bug 1807382)
+						throw new Error('this browser could not get a push subscription');
+					}
 				}
 				await signedPost('register', of, {
 					subscription: subscription.toJSON(),
