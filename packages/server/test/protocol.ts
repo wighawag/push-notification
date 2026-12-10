@@ -154,9 +154,10 @@ export async function signLegacyRequest(
 	};
 }
 
+/** A browser's `PushSubscription.toJSON()`: Safari's omits `expirationTime`. */
 export type SubscriptionJSON = {
 	endpoint: string;
-	expirationTime: number | null;
+	expirationTime?: number | null;
 	keys: {p256dh: string; auth: string};
 };
 

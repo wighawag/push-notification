@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {schemaFor} from 'zod-schema-for';
-import type {Subscription} from '../types.js';
+import type {Subscription, SubscriptionJSON} from '../types.js';
 import type {
 	AccountParams,
 	DeclarativePushNotification,
@@ -26,8 +26,9 @@ import type {Urgency} from '../web-push/types.js';
 //
 // Acceptance is that of the compile-time validators these replace (up to 0.1.0): the same
 // required and optional keys, the same primitive types, `0x${string}` checked for its
-// prefix only. One difference: unknown keys are stripped (zod's default) where those let
-// them through; see `PushSchema` for the one place that would matter.
+// prefix only. Two differences: unknown keys are stripped (zod's default) where those let
+// them through, see `PushSchema` for the one place that would matter; and a missing
+// `subscription.expirationTime` is read as null, see `SubscriptionSchema`.
 
 export {schemaFor};
 
@@ -63,15 +64,22 @@ export const NotificationDirectionSchema = schemaFor<NotificationDirection>()(z.
 // Request bodies
 // ------------------------------------------------------------------------------------------------
 
-export const SubscriptionSchema = schemaFor<Subscription>()(
+/**
+ * Unlike 0.1.0, a missing `expirationTime` is accepted, as null: Safari's
+ * `PushSubscription.toJSON()` (iOS Home Screen apps included) omits it.
+ */
+export const SubscriptionSchema = schemaFor<SubscriptionJSON, Subscription>()(
 	z.object({
 		endpoint: z.string(),
-		expirationTime: z.number().nullable(),
+		expirationTime: z.number().nullable().default(null),
 		keys: z.object({p256dh: z.string(), auth: z.string()}),
 	}),
 );
 
-export const SubscriptionRegistrationSchema = schemaFor<SubscriptionRegistration>()(
+export const SubscriptionRegistrationSchema = schemaFor<
+	SubscriptionRegistration,
+	SubscriptionRegistration<Subscription>
+>()(
 	z.object({
 		address: z.string(),
 		domain: z.string(),

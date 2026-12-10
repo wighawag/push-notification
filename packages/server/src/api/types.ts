@@ -1,4 +1,4 @@
-import {Subscription} from '../types.js';
+import {SubscriptionJSON} from '../types.js';
 import {Urgency} from '../web-push/types.js';
 
 // The API's request and response types: the source of truth. Each is validated (or
@@ -28,11 +28,12 @@ export type PublicKeySet = {
  * `https://game.example`; `localhost:5173`, meaning `http://`) or an origin.
  * Everything is keyed by the origin it names.
  */
-export type SubscriptionRegistration = {
+export type SubscriptionRegistration<S extends SubscriptionJSON = SubscriptionJSON> = {
 	/** the account (wallet) address, the key notifications are addressed by */
 	address: string;
 	domain: string;
-	subscription: Subscription;
+	/** as the browser sends it; the server reads a missing `expirationTime` as null (`S` = the stored `Subscription`) */
+	subscription: S;
 	keySet: PublicKeySet;
 	ownershipSignature: `0x${string}`;
 	/**

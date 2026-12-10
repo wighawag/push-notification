@@ -12,6 +12,16 @@ export type Subscription = {
 	keys: {p256dh: string; auth: string};
 };
 
+/**
+ * A subscription as a browser sends it (`PushSubscription.toJSON()`): Safari's has no
+ * `expirationTime`, which the server reads as null (no expiry).
+ */
+export type SubscriptionJSON = {
+	endpoint: string;
+	expirationTime?: number | null;
+	keys: {p256dh: string; auth: string};
+};
+
 /** What a push service answered: `ok` for a 2xx, `status` 0 when it could not be reached. */
 export type PushSendResult = {ok: boolean; status: number; body?: string};
 

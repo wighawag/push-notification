@@ -99,6 +99,15 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				expect(await check.json()).toMatchObject({success: true, registered: true});
 			});
 
+			it("registers Safari's subscription, whose toJSON() has no expirationTime, as one that does not expire", async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const {expirationTime: _, ...safari} = newSubscription();
+				expect('expirationTime' in safari).toBe(false);
+				await register(alice, safari);
+				expect((await push({address: alice.address, domain: DOMAIN_A, message})).status).toBe(200);
+				expect(sender.deliveredTo(safari.endpoint)).toBe(1);
+			});
+
 			it('registers the same subscription again without error', async () => {
 				const alice = await createIdentity(DOMAIN_A);
 				const subscription = newSubscription();
@@ -883,12 +892,6 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				['register: no 0x prefix', '/api/register', {...signed, ownershipSignature: '12'}, 400],
 				['register: 0x and no hex (the prefix only)', '/api/register', {...signed, ownershipSignature: '0xzz'}, 401],
 				[
-					'register: expirationTime missing',
-					'/api/register',
-					{...signed, subscription: {endpoint: 'e', keys: {p256dh: 'a', auth: 'b'}}},
-					400,
-				],
-				[
 					'register: expirationTime a string',
 					'/api/register',
 					{...signed, subscription: {...subscription, expirationTime: '1'}},
@@ -921,6 +924,12 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					expect((await request(path, json(body))).status).toBe(status);
 				});
 			}
+
+			// 0.1.0 refused it (400); Safari's PushSubscription.toJSON() omits it, so it is read as null
+			it('unlike 0.1.0, register: expirationTime missing: 401', async () => {
+				const safari = {endpoint: 'e', keys: {p256dh: 'a', auth: 'b'}};
+				expect((await request('/api/register', json({...signed, subscription: safari}))).status).toBe(401);
+			});
 
 			it('POST /push forwards the message as sent, fields it does not know included', async () => {
 				const alice = await createIdentity(DOMAIN_A);
