@@ -1,5 +1,12 @@
 # @push-notification/cli
 
+## 0.4.4
+
+### Patch Changes
+
+- Updated dependencies [ea26acc]
+  - @push-notification/server@0.5.0
+
 ## 0.4.3
 
 ### Patch Changes
