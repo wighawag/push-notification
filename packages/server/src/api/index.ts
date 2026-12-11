@@ -8,7 +8,7 @@ import {authorizeDomain, bearerToken} from '../auth/tokens.js';
 import {accepts} from '../storage/index.js';
 import {identityConfigKey, identityVerification, type IdentityVerification} from '../auth/identity-chains.js';
 import {validate} from '../validation.js';
-import {apiRoutes} from './routes.js';
+import {apiRoutes, MAX_SUBSCRIPTIONS_PER_ACCOUNT} from './routes.js';
 import type {
 	ErrorResult,
 	ListedSubscription,
@@ -32,8 +32,6 @@ const CLAIM_TIMEOUT_MS = 60_000;
 /** How long an Idempotency-Key is remembered: a retry later than this delivers again. */
 const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
-/** How many subscriptions an account may have in an app: a new one beyond is refused until one is removed. */
-export const MAX_SUBSCRIPTIONS_PER_ACCOUNT = 20;
 
 function refuse(c: Context, status: 400 | 401 | 403 | 409 | 503, message: string) {
 	const error: ErrorResult = {success: false, errors: [{message}]};
@@ -210,7 +208,9 @@ export function getAPI(options: ServerOptions) {
 			if (proven instanceof Response) {
 				return proven;
 			}
-			const unregistered = await c.get('config').storage.removeSubscriptionsOf(proven.address, proven.origin);
+			const unregistered = await c
+				.get('config')
+				.storage.removeSubscriptionsOf(proven.address, proven.origin, Date.now());
 			const result: RemovalCount = {success: true, unregistered};
 			return c.json(result);
 		})

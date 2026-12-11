@@ -388,6 +388,35 @@ describe('createPushNotifications, against the server in process', () => {
 			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 1});
 		});
 
+		it('setSenders on a browser not registered for the account fails, and registers nothing', async () => {
+			const alice = account();
+			const bob = account();
+			const current = writable<PushAccount>(alice);
+			const browser = fakeBrowser();
+			const {notifications} = client(current, browser);
+			await until(notifications, settled);
+			await notifications.enable();
+			await until(notifications, settled);
+			current.set(bob);
+			await until(notifications, (s) => settled(s) && s.status !== 'on');
+			await notifications.setSenders(['missiv']);
+			const state = await until(notifications, settled);
+			expect(state.status).toBe('unregistered');
+			expect(String(state.error)).toContain('not registered for the account');
+			expect(await notifications.list()).toEqual([]);
+		});
+
+		it('list() marks this browser even while a check is in progress', async () => {
+			const alice = account();
+			const {notifications} = client(writable(alice), fakeBrowser());
+			await until(notifications, settled);
+			await notifications.enable();
+			await until(notifications, settled);
+			notifications.refresh();
+			expect(get(notifications).status).toBe('loading');
+			expect((await notifications.list()).map((s) => s.current)).toEqual([true]);
+		});
+
 		it('lists the subscriptions, marks this one, removes another, then all', async () => {
 			const alice = account();
 			const here = fakeBrowser();

@@ -17,6 +17,9 @@ import {
 	SubscriptionRemovalSchema,
 } from '../schemas/index.js';
 
+/** How many subscriptions an account may have in an app: a new one beyond is refused until one is removed. */
+export const MAX_SUBSCRIPTIONS_PER_ACCOUNT = 20;
+
 // The API's routes as data: their path, the schemas validating their body or path, and
 // what the OpenAPI document says of them. `getAPI` validates with these schemas and
 // `generateOpenAPIDocument` (../openapi.ts, the `./openapi` export) describes them, so the
@@ -48,11 +51,14 @@ export const apiRoutes = {
 		method: 'post',
 		path: '/register',
 		description:
-			"Records the subscription for the account in the app, proven by the account's two signatures, with the senders it accepts and its label (each kept as stored when not sent), and marks it seen now. With `replaceOtherAccounts`, the same transaction removes the endpoint's registrations for every other account of the app (one account per device). An account has at most 20 subscriptions in an app: a new one beyond is refused (409) until one is removed.",
+			"Records the subscription for the account in the app, proven by the account's two signatures, with the senders it accepts and its label (each kept as stored when not sent), and marks it seen now. With `replaceOtherAccounts`, the same transaction removes the endpoint's registrations for every other account of the app (one account per device). " +
+			`An account has at most ${MAX_SUBSCRIPTIONS_PER_ACCOUNT} live subscriptions in an app: a new one beyond is refused (409) until one is removed.`,
 		json: SubscriptionRegistrationSchema,
 		response: RegistrationResultSchema,
 		refusals: [400, 401, 403, 409, 503],
-		refusalDescriptions: {409: 'the account already has 20 subscriptions in the app: remove one'},
+		refusalDescriptions: {
+			409: `the account already has ${MAX_SUBSCRIPTIONS_PER_ACCOUNT} subscriptions in the app: remove one`,
+		},
 		headers: [signatureHeader],
 	},
 	unregister: {
@@ -69,7 +75,7 @@ export const apiRoutes = {
 		method: 'post',
 		path: '/unregister-all',
 		description:
-			"Removes every subscription of the account in the app, proven as /register is; another account's registration of the same browser stays.",
+			"Removes every subscription of the account in the app, proven as /register is, and answers how many were live (as /subscriptions listed them); another account's registration of the same browser stays.",
 		json: AccountProofSchema,
 		response: RemovalCountSchema,
 		refusals: [400, 401, 403, 503],

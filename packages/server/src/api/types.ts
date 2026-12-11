@@ -101,7 +101,7 @@ export type ListedSubscription = {
 /** POST /subscriptions's answer: the account's subscriptions in the app, the last seen first. */
 export type SubscriptionList = {success: boolean; subscriptions: ListedSubscription[]};
 
-/** POST /unregister-all's answer: how many of the account's subscriptions in the app it removed. */
+/** POST /unregister-all's answer: how many of the account's live subscriptions in the app it removed (the expired ones go too, uncounted). */
 export type RemovalCount = {success: boolean; unregistered: number};
 
 type NotificationAction = {

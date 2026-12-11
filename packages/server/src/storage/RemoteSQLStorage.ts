@@ -48,9 +48,12 @@ export class RemoteSQLStorage implements Storage {
 		const endpoint = subscription.endpoint;
 		const now = seconds(options.nowMS);
 		// ?1 address, ?2 domain, ?3 endpoint, ?4 the limit, ?5 now (s): whether the address has room for
-		// this endpoint, its other live subscriptions fewer than the limit (an expired one does not count)
-		const hasRoom = `(SELECT COUNT(*) FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID != ?3
-			AND (expiry IS NULL OR expiry > ?5)) < ?4`;
+		// this endpoint: it is already registered (never refused, even for an account over the limit
+		// from before there was one), or its other live subscriptions are fewer than the limit (an
+		// expired one does not count)
+		const hasRoom = `(EXISTS (SELECT 1 FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID = ?3)
+			OR (SELECT COUNT(*) FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID != ?3
+				AND (expiry IS NULL OR expiry > ?5)) < ?4)`;
 		const statements = [
 			// settings left by a subscription removed some other way are not this one's
 			this.db
@@ -169,14 +172,15 @@ export class RemoteSQLStorage implements Storage {
 		]);
 	}
 
-	async removeSubscriptionsOf(address: string, domain: string): Promise<number> {
-		const [, removed] = await this.db.batch<{subscriptionID: string}>([
+	async removeSubscriptionsOf(address: string, domain: string, nowMS: number): Promise<number> {
+		const [, removed] = await this.db.batch<{expiry: number | null}>([
 			this.db.prepare(`DELETE FROM SubscriptionSettings WHERE address = ?1 AND domain = ?2;`).bind(address, domain),
 			this.db
-				.prepare(`DELETE FROM Subscriptions WHERE address = ?1 AND domain = ?2 RETURNING subscriptionID;`)
+				.prepare(`DELETE FROM Subscriptions WHERE address = ?1 AND domain = ?2 RETURNING expiry;`)
 				.bind(address, domain),
 		]);
-		return removed.results.length;
+		// the expired ones go too, but are not counted: a list never showed them
+		return removed.results.filter((row) => row.expiry === null || Number(row.expiry) > seconds(nowMS)).length;
 	}
 
 	async getRegistration(address: string, domain: string, subscriptionID: string): Promise<Registration | undefined> {

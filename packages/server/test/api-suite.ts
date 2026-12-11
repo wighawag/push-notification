@@ -32,6 +32,7 @@ import {
 } from './harness.js';
 import type {MakeApp, RecordingSender, ScriptedChain} from './harness.js';
 import {createVerificationCache} from 'delegated-identity';
+import type {Client} from '@libsql/client';
 
 const message = {web_push: 8030, notification: {title: 'A new greeting', navigate: 'https://game-a.example/'}};
 
@@ -44,6 +45,8 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 		let readersMade: {appOrigin: string; chainId: number; url: string}[];
 		/** the verification cache's clock, in ms */
 		let clock: number;
+		/** the database under the app, to seed rows as an older version left them and to look at what is stored */
+		let libsql: Client;
 
 		/** Builds the app (a fresh database) on the test env plus `env`. */
 		async function serve(env: Record<string, string> = {}) {
@@ -51,8 +54,10 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 			chain = scriptedChain();
 			readersMade = [];
 			clock = 1_000_000;
+			const database = await freshDatabase();
+			libsql = database.libsql;
 			const app = await makeApp({
-				...(await freshDatabase()),
+				...database,
 				env: {...(await testEnv()), ...env},
 				sender: sender.send,
 				getChainReader: (configured) => {
@@ -914,6 +919,17 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					expect(sender.deliveredTo(elsewhere.endpoint)).toBe(1);
 				});
 
+				it('/unregister-all counts the live ones it removed, as the list showed them, and removes the expired ones too', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					await register(alice);
+					const expired = await register(alice, newSubscription({expirationTime: Date.now() - 1000}));
+					expect(await list(alice)).toHaveLength(1);
+					const response = await request('/api/unregister-all', await signedPost(alice, '/api/unregister-all'));
+					expect(await response.json()).toEqual({success: true, unregistered: 1});
+					await register(alice, expired);
+					expect(await (await request(statusOf(alice, expired.endpoint))).json()).toMatchObject({registered: true});
+				});
+
 				it("/unregister-all refuses another account's signature", async () => {
 					const alice = await createIdentity(DOMAIN_A);
 					const mallory = await createIdentity(DOMAIN_A);
@@ -925,6 +941,37 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					expect(response.status).toBe(403);
 					expect(await list(alice)).toHaveLength(1);
 				});
+			});
+
+			it('leaves no settings row behind a subscription, whichever way it goes', async () => {
+				const settings = async () =>
+					Number((await libsql.execute('SELECT COUNT(*) AS count FROM SubscriptionSettings')).rows[0].count);
+				const alice = await createIdentity(DOMAIN_A);
+				const bob = await createIdentity(DOMAIN_A);
+				const chose = {senders: ['triggers'], label: 'x'};
+
+				const byEndpoint = await registerWith(alice, chose);
+				const byId = await registerWith(alice, chose);
+				expect(await settings()).toBe(2);
+				await request('/api/unregister', await removal(alice, byEndpoint.endpoint));
+				await request(
+					'/api/unregister',
+					await signedPost(alice, '/api/unregister', {id: subscriptionId(byId.endpoint)}),
+				);
+				expect(await settings()).toBe(0);
+
+				const shared = await registerWith(alice, chose);
+				await registerWith(bob, {...chose, replaceOtherAccounts: true}, shared);
+				expect(await settings()).toBe(1);
+				await request('/api/unregister-all', await signedPost(bob, '/api/unregister-all'));
+				expect(await settings()).toBe(0);
+
+				const expired = await registerWith(alice, chose, newSubscription({expirationTime: Date.now() - 1000}));
+				const gone = await registerWith(alice, chose);
+				sender.answer(gone.endpoint, 410);
+				await push({address: alice.address, domain: DOMAIN_A, message});
+				expect(sender.deliveredTo(expired.endpoint)).toBe(0);
+				expect(await settings()).toBe(0);
 			});
 
 			describe('at most 20 subscriptions per account and app', () => {
@@ -968,6 +1015,30 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					await register(aliceOnB);
 					await register(alice);
 					expect(await list(alice)).toHaveLength(20);
+				});
+
+				it('an account over the limit from before there was one re-registers its subscriptions, its choices applied, but adds none', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const address = alice.address.toLowerCase();
+					const seeded: SubscriptionJSON[] = [];
+					for (let i = 0; i < 21; i++) {
+						const subscription = newSubscription();
+						seeded.push(subscription);
+						// as 0.4 stored it: no limit, no settings row
+						await libsql.execute({
+							sql: `INSERT INTO Subscriptions (address, domain, subscriptionID, subscription, timestamp, expiry)
+								VALUES (?, ?, ?, ?, ?, NULL)`,
+							args: [address, originOf(DOMAIN_A), subscription.endpoint, JSON.stringify(subscription), 1_700_000_000],
+						});
+					}
+					await registerWith(alice, {senders: ['triggers'], label: 'Phone'}, seeded[0]);
+					expect(await (await request(statusOf(alice, seeded[0].endpoint))).json()).toMatchObject({
+						senders: ['triggers'],
+						label: 'Phone',
+					});
+					const response = await request('/api/register', await registration(alice, newSubscription()));
+					expect(response.status).toBe(409);
+					expect(await list(alice)).toHaveLength(21);
 				});
 
 				it('a refused registration with replaceOtherAccounts removes nothing', async () => {

@@ -14,6 +14,9 @@ CREATE INDEX IF NOT EXISTS idx_Subscriptions_address_domain ON Subscriptions (ad
 
 CREATE INDEX IF NOT EXISTS idx_Subscriptions_expiry ON Subscriptions (expiry);
 
+-- an endpoint's registrations in an app, whatever the account: the status routes mark them seen
+CREATE INDEX IF NOT EXISTS idx_Subscriptions_domain_subscriptionID ON Subscriptions (domain, subscriptionID);
+
 -- What the account chose for one of its subscriptions, beside it (a table of
 -- its own so that this file, re-run on a deployed database, adds it): the
 -- senders it accepts (a JSON array, or NULL for every sender) and its label. No

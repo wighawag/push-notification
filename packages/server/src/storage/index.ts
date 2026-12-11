@@ -49,8 +49,8 @@ export interface Storage {
 	getRegistrations(address: string, domain: string): Promise<Registration[]>;
 	/** Marks the subscription (its endpoint) seen now, for every address of the domain it is registered for. */
 	markSeen(domain: string, subscriptionID: string, nowMS: number): Promise<void>;
-	/** Removes every subscription of (address, domain); answers how many. */
-	removeSubscriptionsOf(address: string, domain: string): Promise<number>;
+	/** Removes every subscription of (address, domain); answers how many were live at `nowMS`. */
+	removeSubscriptionsOf(address: string, domain: string, nowMS: number): Promise<number>;
 	/** The addresses the subscription (its endpoint) is registered for in the domain, sorted. */
 	getAccountsOf(domain: string, subscriptionID: string): Promise<string[]>;
 	/** Removes the subscription (its endpoint) for this address and domain only. */

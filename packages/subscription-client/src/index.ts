@@ -150,8 +150,8 @@ export type PushNotifications = Readable<PushState> & {
 	disable(): Promise<void>;
 	/**
 	 * Changes the senders this browser's registration accepts, keeping its
-	 * subscription (the browser does not subscribe again; the account must be
-	 * registered here). An empty list is refused: `disable()` instead.
+	 * subscription (the browser does not subscribe again). Fails (`error`) unless
+	 * the account is registered here (`on`). An empty list is refused: `disable()` instead.
 	 */
 	setSenders(senders: string[]): Promise<void>;
 	/** The account's subscriptions in the app, the last seen first, this browser's marked `current`. Throws on failure. */
@@ -475,8 +475,9 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 		async setSenders(senders: string[]) {
 			await act(async (of, on) => {
 				const subscription = await on.pushManager.getSubscription();
-				if (!subscription) {
-					throw new Error('this browser has no push subscription: enable() first');
+				// never a registration of its own: it would have no label, and count toward the limit
+				if (!subscription || current.status !== 'on') {
+					throw new Error('this browser is not registered for the account: enable() first');
 				}
 				await signedPost('register', of, {subscription: subscription.toJSON(), senders});
 			});
@@ -486,7 +487,9 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 			if (!of) {
 				throw new Error('no account');
 			}
-			const mine = current.subscriptionId;
+			// from the browser, not the state, which a check in progress clears
+			const subscription = await registration?.pushManager?.getSubscription();
+			const mine = subscription ? await sha256Hex(subscription.endpoint) : undefined;
 			const {subscriptions} = (await signedPost('subscriptions', of, {})) as {
 				subscriptions: Omit<ListedSubscription, 'current'>[];
 			};
