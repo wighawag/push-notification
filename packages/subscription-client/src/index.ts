@@ -475,8 +475,9 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 		async setSenders(senders: string[]) {
 			await act(async (of, on) => {
 				const subscription = await on.pushManager.getSubscription();
-				// never a registration of its own: it would have no label, and count toward the limit
-				if (!subscription || current.status !== 'on') {
+				// never a registration of its own: it would have no label, and count toward the limit (asked
+				// of the server for this account, the state may be another account's or a check's in progress)
+				if (!subscription || !(await registrationOf(of, subscription)).registered) {
 					throw new Error('this browser is not registered for the account: enable() first');
 				}
 				await signedPost('register', of, {subscription: subscription.toJSON(), senders});

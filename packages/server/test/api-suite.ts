@@ -926,8 +926,11 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					expect(await list(alice)).toHaveLength(1);
 					const response = await request('/api/unregister-all', await signedPost(alice, '/api/unregister-all'));
 					expect(await response.json()).toEqual({success: true, unregistered: 1});
-					await register(alice, expired);
-					expect(await (await request(statusOf(alice, expired.endpoint))).json()).toMatchObject({registered: true});
+					const rows = await libsql.execute({
+						sql: 'SELECT COUNT(*) AS count FROM Subscriptions WHERE subscriptionID = ?',
+						args: [expired.endpoint],
+					});
+					expect(Number(rows.rows[0].count)).toBe(0);
 				});
 
 				it("/unregister-all refuses another account's signature", async () => {
@@ -1039,6 +1042,16 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					const response = await request('/api/register', await registration(alice, newSubscription()));
 					expect(response.status).toBe(409);
 					expect(await list(alice)).toHaveLength(21);
+				});
+
+				it('an expired subscription registered again is a new one: it cannot take the account past 20', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const expired = await register(alice, newSubscription({expirationTime: Date.now() - 1000}));
+					await registerTwenty(alice);
+					const renewed = {...expired, expirationTime: null};
+					const response = await request('/api/register', await registration(alice, renewed));
+					expect(response.status).toBe(409);
+					expect(await list(alice)).toHaveLength(20);
 				});
 
 				it('a refused registration with replaceOtherAccounts removes nothing', async () => {
