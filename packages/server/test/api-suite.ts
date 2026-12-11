@@ -1054,6 +1054,25 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					expect(await list(alice)).toHaveLength(20);
 				});
 
+				it('a refused registration of an expired subscription leaves its senders and label as they were', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const expired = await registerWith(
+						alice,
+						{label: 'a', senders: ['triggers']},
+						newSubscription({expirationTime: Date.now() - 1000}),
+					);
+					await registerTwenty(alice);
+					const response = await request(
+						'/api/register',
+						await registration(alice, {...expired, expirationTime: null}, {extra: {label: 'b', senders: ['missiv']}}),
+					);
+					expect(response.status).toBe(409);
+					expect(await (await request(statusOf(alice, expired.endpoint))).json()).toMatchObject({
+						label: 'a',
+						senders: ['triggers'],
+					});
+				});
+
 				it('a refused registration with replaceOtherAccounts removes nothing', async () => {
 					const alice = await createIdentity(DOMAIN_A);
 					const bob = await createIdentity(DOMAIN_A);

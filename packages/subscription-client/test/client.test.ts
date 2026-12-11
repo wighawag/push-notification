@@ -394,16 +394,20 @@ describe('createPushNotifications, against the server in process', () => {
 			const current = writable<PushAccount>(alice);
 			const browser = fakeBrowser();
 			const {notifications} = client(current, browser);
+			// subscribed, as an app's page is: the store follows the account at once
+			const stop = notifications.subscribe(() => {});
 			await until(notifications, settled);
 			await notifications.enable();
 			await until(notifications, settled);
 			current.set(bob);
-			await until(notifications, (s) => settled(s) && s.status !== 'on');
+			// at once: the state still says on, for alice
+			expect(get(notifications).status).toBe('on');
 			await notifications.setSenders(['missiv']);
-			const state = await until(notifications, settled);
+			const state = await until(notifications, (s) => settled(s) && s.error !== undefined);
 			expect(state.status).toBe('unregistered');
 			expect(String(state.error)).toContain('not registered for the account');
 			expect(await notifications.list()).toEqual([]);
+			stop();
 		});
 
 		it('list() marks this browser even while a check is in progress', async () => {

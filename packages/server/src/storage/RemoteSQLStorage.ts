@@ -85,6 +85,31 @@ export class RemoteSQLStorage implements Storage {
 					.bind(address, domain, endpoint, options.limit, now),
 			);
 		}
+		const chosen: string[] = [];
+		if (options.senders !== undefined) chosen.push('senders');
+		if (options.label !== undefined) chosen.push('label');
+		if (chosen.length > 0) {
+			// on the same condition as the record below, before it (no foreign key): written exactly when
+			// the subscription is recorded, so a refusal changes nothing
+			statements.push(
+				this.db
+					.prepare(
+						`INSERT INTO SubscriptionSettings (address, domain, subscriptionID, senders, label)
+						 SELECT ?1, ?2, ?3, ?6, ?7 WHERE ${hasRoom}
+						 ON CONFLICT (address, domain, subscriptionID) DO UPDATE SET
+						 ${chosen.map((column) => `${column} = excluded.${column}`).join(', ')};`,
+					)
+					.bind(
+						address,
+						domain,
+						endpoint,
+						options.limit,
+						now,
+						options.senders !== undefined ? JSON.stringify(options.senders) : null,
+						options.label ?? null,
+					),
+			);
+		}
 		const recordAt = statements.length;
 		statements.push(
 			this.db
@@ -105,28 +130,6 @@ export class RemoteSQLStorage implements Storage {
 					subscription.expirationTime ? seconds(subscription.expirationTime) : null,
 				),
 		);
-		const chosen: string[] = [];
-		if (options.senders !== undefined) chosen.push('senders');
-		if (options.label !== undefined) chosen.push('label');
-		if (chosen.length > 0) {
-			statements.push(
-				this.db
-					.prepare(
-						`INSERT INTO SubscriptionSettings (address, domain, subscriptionID, senders, label)
-						 SELECT ?1, ?2, ?3, ?4, ?5
-						 WHERE EXISTS (SELECT 1 FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID = ?3)
-						 ON CONFLICT (address, domain, subscriptionID) DO UPDATE SET
-						 ${chosen.map((column) => `${column} = excluded.${column}`).join(', ')};`,
-					)
-					.bind(
-						address,
-						domain,
-						endpoint,
-						options.senders !== undefined ? JSON.stringify(options.senders) : null,
-						options.label ?? null,
-					),
-			);
-		}
 		const results = await this.db.batch<{address?: string; subscriptionID?: string}>(statements);
 		const recorded = results[recordAt].results.length > 0;
 		const replacedAccounts =
