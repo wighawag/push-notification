@@ -10,18 +10,22 @@ Mounted under `/api`.
 
 | Route | Who calls it | What it needs |
 |---|---|---|
-| `POST /register` `{address, domain, subscription, keySet, ownershipSignature, replaceOtherAccounts?}` | the app, in the browser | `keySet` (`{signing: {publicKey}, encryption: {publicKey}}`: the account's Ed25519 signing key and X25519 encryption key), the `SIGNATURE` header (the signing key's Ed25519 signature over the request envelope: this server's origin, the route, a timestamp, the body; `<timestamp>:<signing key>:<signature>`) and `ownershipSignature` (the wallet's EIP-191 signature over the publication message naming both keys for the app's origin), all from [delegated-identity](https://github.com/wighawag/delegated-identity) 0.3; for a contract account, its ERC-1271 signature (see "Contract accounts") |
-| `POST /unregister` `{address, domain, endpoint, keySet, ownershipSignature}` | the app, at logout or an account switch | signed as `/register`; removes that account's subscription only |
-| `GET /registered/:address/:domain/:subscriptionID` | the app, about its own subscription | nothing |
+| `POST /register` `{address, domain, subscription, keySet, ownershipSignature, replaceOtherAccounts?, senders?, label?}` | the app, in the browser | `keySet` (`{signing: {publicKey}, encryption: {publicKey}}`: the account's Ed25519 signing key and X25519 encryption key), the `SIGNATURE` header (the signing key's Ed25519 signature over the request envelope: this server's origin, the route, a timestamp, the body; `<timestamp>:<signing key>:<signature>`) and `ownershipSignature` (the wallet's EIP-191 signature over the publication message naming both keys for the app's origin), all from [delegated-identity](https://github.com/wighawag/delegated-identity) 0.3; for a contract account, its ERC-1271 signature (see "Contract accounts") |
+| `POST /unregister` `{address, domain, endpoint or id, keySet, ownershipSignature}` | the app, at logout, an account switch or a Remove in its list | signed as `/register`; removes that account's subscription only, named by its endpoint or its `id` in `/subscriptions` |
+| `POST /unregister-all` `{address, domain, keySet, ownershipSignature}` | the app, to stop all | signed as `/register`; removes every subscription of the account in the app, answers `{unregistered}` (how many) |
+| `POST /subscriptions` `{address, domain, keySet, ownershipSignature}` | the app, to show where the account is notified | signed as `/register`; answers `{subscriptions: [{id, label, lastSeen, senders}]}`, the last seen first |
+| `GET /registered/:address/:domain/:subscriptionID` | the app, about its own subscription | nothing; answers `{registered}` and, when registered, `{senders, label, lastSeen}` |
 | `GET /accounts/:domain/:subscriptionID` | the app, about its own subscription: which accounts it is registered for | nothing; answers `{accounts}` |
 | `POST /push` `{address, domain, message, topic?, urgency?}` | a service | `Authorization: Bearer <the domain's token>`; an `Idempotency-Key` when it retries |
-| `GET /registered/:address/:domain` | a service | the domain's token; answers `{registered, count}` |
+| `GET /registered/:address/:domain` | a service | the domain's token; answers `{registered, count}`, of the subscriptions accepting the token's sender |
 
-`/push` answers 200 when every live subscription has the push, 502 when a send failed and 409 while another request with the same key is sending, counting `delivered`, `alreadyDelivered`, `inFlight`, `failed` and `removed`. A retry with the same `Idempotency-Key` reaches only the subscriptions not yet delivered.
+`/push` answers 200 when every live subscription accepting the token's sender has the push, 502 when a send failed and 409 while another request with the same key is sending, counting `delivered`, `alreadyDelivered`, `inFlight`, `failed`, `removed` and `skipped` (subscriptions not accepting the sender). A retry with the same `Idempotency-Key` reaches only the subscriptions not yet delivered.
 
 By default one browser may be registered for several accounts of an app, each receiving its own notifications. With `replaceOtherAccounts: true`, `/register` makes the device this account's alone in the app: the same transaction removes the endpoint's registrations for every other account of the app (other apps and other devices untouched), and the answer names them in `replacedAccounts`.
 
-The operator configures the domain tokens by their SHA-256, `PUSH_TOKENS="<domain>:<sha256 hex>,..."`:
+Each subscription (one browser, Home Screen app or webview app, its Web Push subscription) is the account's to set up: the senders it accepts (`senders`, the names in the tokens; without it, a registration keeps what is stored and a new one accepts every sender), a `label` the app sends (at most 64 characters, kept when not sent), and its last seen (when it registered or the app read its status). An account has at most 20 subscriptions in an app: a new one beyond is refused, 409 "this account already has 20 subscriptions in <app>: remove one", until one is removed (`/unregister` by `id`, or `/unregister-all`). A list names a subscription by the SHA-256 of its endpoint, so the endpoint, which the status routes take, never leaves the server.
+
+The operator configures the domain tokens by their SHA-256, `PUSH_TOKENS="[<sender>@]<domain>:<sha256 hex>,..."`. A token naming its sender (`missiv@game.example:...`, a lowercase name) reaches only the subscriptions accepting that sender; a token naming none (`game.example:...`, as before 0.5.0) reaches every subscription, so give each service its own token, named:
 
 ```sh
 printf %s "$TOKEN" | sha256sum | cut -d' ' -f1
