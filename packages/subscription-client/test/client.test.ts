@@ -8,10 +8,11 @@ import {createClient} from '@libsql/client';
 import {deriveKeySet, originPublicKeyPublicationMessage} from 'delegated-identity';
 import {RemoteLibSQL} from 'remote-sql-libsql';
 import {createServer, setupDatabase, type PushSender} from '@push-notification/server';
-import {createPushNotifications, type PushAccount, type PushState} from '../src/index.js';
+import {createPushNotifications, defaultLabel, type PushAccount, type PushState} from '../src/index.js';
 
 const DOMAIN = 'game.example';
 const TOKEN = 'the-game-service-token';
+const MISSIV_TOKEN = 'the-token-of-missiv-for-the-game';
 
 async function sha256Hex(text: string) {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -87,7 +88,11 @@ describe('createPushNotifications, against the server in process', () => {
 			sent.push(subscription.endpoint);
 			return {ok: true, status: 201};
 		};
-		const env = {VAPID_PUBLIC_KEY: '', VAPID_PRIVATE_KEY: '', PUSH_TOKENS: `${DOMAIN}:${await sha256Hex(TOKEN)}`};
+		const env = {
+			VAPID_PUBLIC_KEY: '',
+			VAPID_PRIVATE_KEY: '',
+			PUSH_TOKENS: `${DOMAIN}:${await sha256Hex(TOKEN)}, missiv@${DOMAIN}:${await sha256Hex(MISSIV_TOKEN)}`,
+		};
 		app = createServer({getDB: () => db, getEnv: () => env, getPushSender: () => sender});
 	});
 
@@ -118,10 +123,10 @@ describe('createPushNotifications, against the server in process', () => {
 		return created.account;
 	}
 
-	async function push(address: string) {
+	async function push(address: string, token = TOKEN) {
 		const response = await app.request('https://push.example/api/push', {
 			method: 'POST',
-			headers: {'content-type': 'application/json', Authorization: `Bearer ${TOKEN}`},
+			headers: {'content-type': 'application/json', Authorization: `Bearer ${token}`},
 			body: JSON.stringify({
 				address,
 				domain: DOMAIN,
@@ -351,4 +356,155 @@ describe('createPushNotifications, against the server in process', () => {
 		notifications.acknowledgeError();
 		expect(get(notifications).error).toBeUndefined();
 	});
+	describe('per subscription: senders, a label, the list of where the account is notified', () => {
+		it("registers the senders and the label, and the state shows them with this subscription's id", async () => {
+			const alice = account();
+			const browser = fakeBrowser();
+			const {notifications} = client(writable(alice), browser, {label: 'My game app'});
+			await until(notifications, settled);
+			await notifications.enable({senders: ['triggers']});
+			expect(await until(notifications, settled)).toMatchObject({
+				status: 'on',
+				senders: ['triggers'],
+				label: 'My game app',
+				subscriptionId: await sha256Hex(browser.endpoint()!),
+			});
+			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 0, skipped: 1});
+			expect(await push(alice.address)).toMatchObject({delivered: 1});
+		});
+
+		it('enabling without senders accepts every sender, and setSenders changes them without subscribing again', async () => {
+			const alice = account();
+			const browser = fakeBrowser();
+			const {notifications} = client(writable(alice), browser);
+			await until(notifications, settled);
+			await notifications.enable();
+			expect(await until(notifications, settled)).toMatchObject({status: 'on', senders: null});
+			const endpoint = browser.endpoint();
+			await notifications.setSenders(['missiv']);
+			expect(await until(notifications, settled)).toMatchObject({status: 'on', senders: ['missiv']});
+			expect(browser.endpoint()).toBe(endpoint);
+			expect(browser.registration.pushManager.subscribe).toHaveBeenCalledTimes(1);
+			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 1});
+		});
+
+		it('lists the subscriptions, marks this one, removes another, then all', async () => {
+			const alice = account();
+			const here = fakeBrowser();
+			const there = fakeBrowser();
+			const {notifications} = client(writable(alice), here, {label: 'Here'});
+			const other = client(writable(alice), there, {label: 'There'}).notifications;
+			await until(notifications, settled);
+			await until(other, settled);
+			await other.enable();
+			await until(other, settled);
+			await notifications.enable();
+			await until(notifications, settled);
+
+			// both seen in the same second: the server's order is checked by its own suite
+			const listed = (await notifications.list()).sort((a, b) => a.label!.localeCompare(b.label!));
+			expect(listed.map(({label, current}) => ({label, current}))).toEqual([
+				{label: 'Here', current: true},
+				{label: 'There', current: false},
+			]);
+			await notifications.remove(listed[1].id);
+			expect((await notifications.list()).map((s) => s.label)).toEqual(['Here']);
+			expect(await push(alice.address)).toMatchObject({delivered: 1});
+
+			await notifications.removeAll();
+			expect(await until(notifications, settled)).toMatchObject({status: 'unregistered'});
+			expect(await notifications.list()).toEqual([]);
+		});
+
+		it('removing this subscription from the list turns this browser off for the account', async () => {
+			const alice = account();
+			const {notifications} = client(writable(alice), fakeBrowser());
+			await until(notifications, settled);
+			await notifications.enable();
+			const [mine] = await notifications.list();
+			await notifications.remove(mine.id);
+			expect(await until(notifications, settled)).toMatchObject({status: 'unregistered'});
+		});
+
+		it("surfaces the 21st registration's refusal", async () => {
+			const alice = account();
+			for (let i = 0; i < 20; i++) {
+				const {notifications} = client(writable(alice), fakeBrowser());
+				await until(notifications, settled);
+				await notifications.enable();
+				expect((await until(notifications, settled)).status).toBe('on');
+			}
+			const {notifications} = client(writable(alice), fakeBrowser());
+			await until(notifications, settled);
+			await notifications.enable();
+			const state = await until(notifications, settled);
+			expect(state.status).toBe('unregistered');
+			expect(String(state.error)).toContain('409');
+			expect(String(state.error)).toContain('remove one');
+		});
+	});
+});
+
+describe('defaultLabel: how a list names this browser, from its user agent and display mode', () => {
+	const cases: [string, {userAgent: string; installed?: boolean; maxTouchPoints?: number}, string][] = [
+		[
+			'Firefox on Android',
+			{userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0'},
+			'Firefox on Android',
+		],
+		[
+			'Chrome on Android, installed',
+			{
+				userAgent:
+					'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+				installed: true,
+			},
+			'Chrome on Android, installed app',
+		],
+		[
+			'Safari on iPhone, Home Screen',
+			{
+				userAgent:
+					'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1',
+				installed: true,
+			},
+			'Safari on iPhone, Home Screen app',
+		],
+		[
+			'an iPad asking for the desktop site',
+			{
+				userAgent:
+					'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15',
+				maxTouchPoints: 5,
+			},
+			'Safari on iPad',
+		],
+		[
+			'Safari on a Mac',
+			{
+				userAgent:
+					'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15',
+			},
+			'Safari on macOS',
+		],
+		[
+			'Edge on Windows',
+			{
+				userAgent:
+					'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+			},
+			'Edge on Windows',
+		],
+		[
+			'Firefox on Linux',
+			{userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0'},
+			'Firefox on Linux',
+		],
+		['an agent it does not know', {userAgent: 'curl/8.0'}, 'A browser'],
+	];
+	for (const [name, environment, label] of cases) {
+		it(name, () => {
+			expect(defaultLabel(environment)).toBe(label);
+		});
+	}
 });

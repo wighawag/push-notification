@@ -2,7 +2,8 @@
 // current account receives push notifications on this device, and the actions
 // that change it. It subscribes the service worker with the server's VAPID key,
 // registers the subscription for the account (both proofs, delegated-identity),
-// and unregisters it.
+// with the senders it accepts and its label, and unregisters it; it lists the
+// account's subscriptions in the app and removes one, or all.
 //
 // It is a Svelte-compatible store (sveltore), so a Svelte app reads it with `$`
 // and any other code with `subscribe`; its inputs are stores of the same shape.
@@ -67,6 +68,31 @@ export type PushState = {
 	 * yet, or a server older than `GET /accounts` (0.2.0).
 	 */
 	otherAccounts?: string[];
+	/**
+	 * This subscription's id, as `list()` names it (the SHA-256 of its
+	 * endpoint), so the app can mark "this one"; undefined without a subscription.
+	 */
+	subscriptionId?: string;
+	/**
+	 * The senders this subscription accepts for the account (null: every
+	 * sender), its label: known while `on`, undefined otherwise or from a server
+	 * older than 0.5.0.
+	 */
+	senders?: string[] | null;
+	label?: string | null;
+};
+
+/** One of the account's subscriptions in the app, as `list()` answers it. */
+export type ListedSubscription = {
+	/** the SHA-256 of its endpoint, hex: `remove(id)` takes it */
+	id: string;
+	label: string | null;
+	/** when it last registered or an app read its status, in ms since the epoch */
+	lastSeen: number;
+	/** the senders it accepts, null for every sender */
+	senders: string[] | null;
+	/** it is this browser's */
+	current: boolean;
 };
 
 export type PushNotificationsOptions = {
@@ -94,11 +120,23 @@ export type PushNotificationsOptions = {
 	 * a device may be registered for several accounts, each notified.
 	 */
 	replaceOtherAccounts?: boolean;
+	/**
+	 * How the account's list names this browser, sent on every `enable()`
+	 * (at most 64 characters): an embedding app passes its own name. Defaults
+	 * to `defaultLabel()`, from the user agent and the display mode.
+	 */
+	label?: string;
 };
 
 export type EnableOptions = {
 	/** overrides the store's `replaceOtherAccounts` for this call */
 	replaceOtherAccounts?: boolean;
+	/**
+	 * The senders this subscription accepts (the names of the services'
+	 * tokens, e.g. `triggers`, `missiv`): they replace the stored ones. Without
+	 * it, the server keeps what it has (every sender for a new subscription).
+	 */
+	senders?: string[];
 };
 
 export type PushNotifications = Readable<PushState> & {
@@ -110,10 +148,92 @@ export type PushNotifications = Readable<PushState> & {
 	enable(options?: EnableOptions): Promise<void>;
 	/** Unregisters this browser for the account; other accounts registered here keep theirs. */
 	disable(): Promise<void>;
+	/**
+	 * Changes the senders this browser's registration accepts, keeping its
+	 * subscription (the browser does not subscribe again; the account must be
+	 * registered here). An empty list is refused: `disable()` instead.
+	 */
+	setSenders(senders: string[]): Promise<void>;
+	/** The account's subscriptions in the app, the last seen first, this browser's marked `current`. Throws on failure. */
+	list(): Promise<ListedSubscription[]>;
+	/** Removes one of the account's subscriptions (its `id` in `list()`), this browser's included. */
+	remove(id: string): Promise<void>;
+	/** Removes every subscription of the account in the app (other accounts on these browsers keep theirs). */
+	removeAll(): Promise<void>;
 	/** Checks again with the browser and the server. */
 	refresh(): void;
 	acknowledgeError(): void;
 };
+
+/** What `defaultLabel` reads; each defaults to this browser's. */
+export type LabelEnvironment = {
+	userAgent?: string;
+	/** running as an installed app (a Home Screen app, an installed PWA) */
+	installed?: boolean;
+	/** iPadOS asking for desktop sites says Macintosh, and has touch */
+	maxTouchPoints?: number;
+};
+
+function isInstalled(): boolean {
+	if (typeof globalThis.matchMedia === 'function') {
+		for (const mode of ['standalone', 'fullscreen', 'minimal-ui']) {
+			if (globalThis.matchMedia(`(display-mode: ${mode})`).matches) {
+				return true;
+			}
+		}
+	}
+	return (globalThis.navigator as {standalone?: boolean} | undefined)?.standalone === true;
+}
+
+/**
+ * How a list names this browser when the app gives no label: its browser and
+ * system, from the user agent ("Firefox on Android", "Safari on iPhone"), and
+ * whether it runs installed ("Safari on iPhone, Home Screen app", "Chrome on
+ * Android, installed app"). An embedding app (a webview) passes its own.
+ */
+export function defaultLabel(environment: LabelEnvironment = {}): string {
+	const navigator = globalThis.navigator as Navigator | undefined;
+	const agent = environment.userAgent ?? navigator?.userAgent ?? '';
+	const touch = environment.maxTouchPoints ?? navigator?.maxTouchPoints ?? 0;
+	const installed = environment.installed ?? isInstalled();
+	const browser = /Edg(e|A|iOS)?\//.test(agent)
+		? 'Edge'
+		: /OPR\/|Opera/.test(agent)
+			? 'Opera'
+			: /SamsungBrowser\//.test(agent)
+				? 'Samsung Internet'
+				: /Firefox\/|FxiOS\//.test(agent)
+					? 'Firefox'
+					: /Chrome\/|CriOS\//.test(agent)
+						? 'Chrome'
+						: /Safari\//.test(agent)
+							? 'Safari'
+							: undefined;
+	const system = /iPhone|iPod/.test(agent)
+		? 'iPhone'
+		: /iPad/.test(agent) || (/Macintosh/.test(agent) && touch > 1)
+			? 'iPad'
+			: /Android/.test(agent)
+				? 'Android'
+				: /Windows/.test(agent)
+					? 'Windows'
+					: /Macintosh|Mac OS X/.test(agent)
+						? 'macOS'
+						: /CrOS/.test(agent)
+							? 'ChromeOS'
+							: /Linux/.test(agent)
+								? 'Linux'
+								: undefined;
+	const named =
+		browser && system ? `${browser} on ${system}` : (browser ?? (system ? `A browser on ${system}` : 'A browser'));
+	const ios = system === 'iPhone' || system === 'iPad';
+	return installed ? `${named}, ${ios ? 'Home Screen app' : 'installed app'}` : named;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function base64UrlToBytes(base64Url: string): Uint8Array {
 	const base64 = (base64Url + '='.repeat((4 - (base64Url.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
@@ -155,7 +275,11 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 		return options.signOwnership(of.address, originPublicKeyPublicationMessage(appOrigin, of.keySet));
 	}
 
-	async function signedPost(route: 'register' | 'unregister', of: NonNullable<PushAccount>, payload: object) {
+	async function signedPost(
+		route: 'register' | 'unregister' | 'unregister-all' | 'subscriptions',
+		of: NonNullable<PushAccount>,
+		payload: object,
+	) {
 		const url = new URL(`${options.serverEndpoint}/${route}`);
 		const body = JSON.stringify({
 			address: of.address,
@@ -198,14 +322,23 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 		return Array.isArray(accounts) ? accounts.map((account) => String(account).toLowerCase()) : undefined;
 	}
 
-	async function isRegistered(of: NonNullable<PushAccount>, subscription: PushSubscription): Promise<boolean> {
+	/** Whether the subscription is registered for the account and, from a server of 0.5.0 on, its senders and label. */
+	async function registrationOf(
+		of: NonNullable<PushAccount>,
+		subscription: PushSubscription,
+	): Promise<{registered: boolean; senders?: string[] | null; label?: string | null}> {
 		const response = await doFetch(
 			`${options.serverEndpoint}/registered/${of.address}/${encodeURIComponent(options.domain)}/${encodeURIComponent(subscription.endpoint)}`,
 		);
 		if (!response.ok) {
 			throw new Error(`registered check failed (${response.status})`);
 		}
-		return (await response.json()).registered === true;
+		const answer = (await response.json()) as {registered?: unknown; senders?: unknown; label?: unknown};
+		return {
+			registered: answer.registered === true,
+			senders: answer.senders === null ? null : Array.isArray(answer.senders) ? answer.senders.map(String) : undefined,
+			label: answer.label === null ? null : typeof answer.label === 'string' ? answer.label : undefined,
+		};
 	}
 
 	async function check() {
@@ -214,38 +347,69 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 			set({status: 'unsupported'});
 			return;
 		}
+		const unknown = {otherAccounts: undefined, subscriptionId: undefined, senders: undefined, label: undefined};
 		if (!account || !registration) {
-			set({status: 'no-account', otherAccounts: undefined});
+			set({status: 'no-account', ...unknown});
 			return;
 		}
 		if (!registration.pushManager) {
-			set({status: 'unsupported', otherAccounts: undefined});
+			set({status: 'unsupported', ...unknown});
 			return;
 		}
-		set({status: 'loading', otherAccounts: undefined});
+		set({status: 'loading', ...unknown});
 		try {
 			const subscription = await registration.pushManager.getSubscription();
 			let status: PushStatus;
 			let otherAccounts: string[] | undefined;
+			let subscriptionId: string | undefined;
+			let senders: string[] | null | undefined;
+			let label: string | null | undefined;
 			if (!subscription) {
 				status = permission() === 'denied' ? 'denied' : 'off';
 				otherAccounts = [];
 			} else {
+				subscriptionId = await sha256Hex(subscription.endpoint);
 				const accounts = await accountsOf(subscription);
+				const me = account.address.toLowerCase();
 				if (accounts) {
-					const me = account.address.toLowerCase();
-					status = accounts.includes(me) ? 'on' : 'unregistered';
 					otherAccounts = accounts.filter((other) => other !== me);
+				}
+				if (!accounts || accounts.includes(me)) {
+					const found = await registrationOf(account, subscription);
+					status = found.registered ? 'on' : 'unregistered';
+					if (found.registered) {
+						senders = found.senders;
+						label = found.label;
+					}
 				} else {
-					status = (await isRegistered(account, subscription)) ? 'on' : 'unregistered';
+					status = 'unregistered';
 				}
 			}
 			if (mine === generation) {
-				set({status, otherAccounts});
+				set({status, otherAccounts, subscriptionId, senders, label});
 			}
 		} catch (error) {
 			if (mine === generation) {
 				set({status: 'unregistered', error});
+			}
+		}
+	}
+
+	/** Runs an action of the account that needs no push subscription (remove, removeAll), as `act` does. */
+	async function actForAccount(action: (of: NonNullable<PushAccount>) => Promise<void>) {
+		const of = account;
+		if (!of) {
+			throw new Error('no account');
+		}
+		set({busy: true, error: undefined});
+		try {
+			await action(of);
+		} catch (error) {
+			set({error});
+		} finally {
+			set({busy: false});
+			if (account === of) {
+				await check();
 			}
 		}
 	}
@@ -287,6 +451,7 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 		subscribe: store.subscribe,
 		async enable(enableOptions?: EnableOptions) {
 			const replaceOtherAccounts = enableOptions?.replaceOtherAccounts ?? options.replaceOtherAccounts ?? false;
+			const label = (options.label ?? defaultLabel()).slice(0, 64);
 			await act(async (of, on) => {
 				let subscription = await on.pushManager.getSubscription();
 				if (!subscription) {
@@ -302,7 +467,39 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 				await signedPost('register', of, {
 					subscription: subscription.toJSON(),
 					...(replaceOtherAccounts ? {replaceOtherAccounts: true} : {}),
+					...(enableOptions?.senders ? {senders: enableOptions.senders} : {}),
+					label,
 				});
+			});
+		},
+		async setSenders(senders: string[]) {
+			await act(async (of, on) => {
+				const subscription = await on.pushManager.getSubscription();
+				if (!subscription) {
+					throw new Error('this browser has no push subscription: enable() first');
+				}
+				await signedPost('register', of, {subscription: subscription.toJSON(), senders});
+			});
+		},
+		async list() {
+			const of = account;
+			if (!of) {
+				throw new Error('no account');
+			}
+			const mine = current.subscriptionId;
+			const {subscriptions} = (await signedPost('subscriptions', of, {})) as {
+				subscriptions: Omit<ListedSubscription, 'current'>[];
+			};
+			return subscriptions.map((subscription) => ({...subscription, current: subscription.id === mine}));
+		},
+		async remove(id: string) {
+			await actForAccount(async (of) => {
+				await signedPost('unregister', of, {id});
+			});
+		},
+		async removeAll() {
+			await actForAccount(async (of) => {
+				await signedPost('unregister-all', of, {});
 			});
 		},
 		async disable() {

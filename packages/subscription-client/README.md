@@ -13,6 +13,7 @@ const push = createPushNotifications({
 	serviceWorker, // Readable<ServiceWorkerRegistration | undefined>
 	signOwnership: (address, message) => wallet.signMessage({message}), // when the account carries no ownershipSignature
 	replaceOtherAccounts: true, // optional: one account per device (default: several)
+	label: 'My game app', // optional: how the account's list names this browser (default: defaultLabel(), e.g. "Safari on iPhone, Home Screen app")
 });
 
 $push.status; // 'unsupported' | 'no-account' | 'loading' | 'denied' | 'off' | 'unregistered' | 'on'
@@ -20,7 +21,17 @@ $push.otherAccounts; // the OTHER accounts this browser is registered for in the
 await push.enable(); // subscribes this browser if needed and registers it for the account
 await push.enable({replaceOtherAccounts: true}); // the same, and the browser leaves the app's other accounts
 await push.disable(); // unregisters it for the account; other accounts on this browser keep theirs
+
+await push.enable({senders: ['triggers']}); // this browser accepts pushes from the trigger service only
+await push.setSenders(['triggers', 'missiv']); // changes them, without subscribing again
+$push.senders; // this browser's senders while on (null: every sender)
+$push.subscriptionId; // this browser's id in list()
+await push.list(); // [{id, label, lastSeen, senders, current}]: where the account is notified, the last seen first
+await push.remove(id); // removes one (this browser's included)
+await push.removeAll(); // removes every one of the account in the app
 ```
+
+A service's token names it (`triggers`, `missiv`: the server's `PUSH_TOKENS`), and a subscription accepts the senders it lists, every sender when registered without a list. `enable()` without `senders` keeps what the server has for this browser. An account has at most 20 subscriptions in an app: the 21st `enable()` fails with the server's 409 ("remove one"), which `list()` and `remove(id)` let the user do.
 
 `account.address` is the WALLET: notifications are addressed to it, from every device it enabled. `account.keySet` is the account's key set in the app, as `@etherplay/connect` hands it out (a delegated-identity `KeySet`, `{signing: {publicKey, privateKey}, encryption: {publicKey}}` at least): the Ed25519 signing key signs each request (delegated-identity's request envelope), and only the two public keys are sent. `ownershipSignature` is the wallet's signature over delegated-identity's publication message naming both keys for the app's origin, asked once through `signOwnership` when the app does not already hold it.
 
