@@ -191,6 +191,35 @@ export async function removal(
 	return {method: 'POST', headers: {'content-type': 'application/json', SIGNATURE: signature}, body};
 }
 
+/**
+ * The body and headers of any signed POST (`/subscriptions`, `/unregister-all`, `/unregister` by
+ * id): the account, its app, its key set and ownership proof, plus `payload`, signed for `path`.
+ */
+export async function signedPost(
+	identity: Identity,
+	path: string,
+	payload: Record<string, unknown> = {},
+	options?: {signer?: Identity; address?: string},
+): Promise<RequestInit> {
+	const body = JSON.stringify({
+		address: options?.address ?? identity.address,
+		domain: identity.domain,
+		...payload,
+		keySet: identity.keySet,
+		ownershipSignature: identity.ownershipSignature,
+	});
+	const signature = await signRequest(
+		{serverOrigin: SERVER_ORIGIN, method: 'POST', path, body, timestamp: Date.now()},
+		(options?.signer ?? identity).signingPrivateKey,
+	);
+	return {method: 'POST', headers: {'content-type': 'application/json', SIGNATURE: signature}, body};
+}
+
+/** The id a list names a subscription by: the SHA-256 of its endpoint, hex (the endpoint never leaves). */
+export function subscriptionId(endpoint: string): string {
+	return bytesToHex(sha256(new TextEncoder().encode(endpoint)));
+}
+
 /** The body and headers of a POST /register, signed as a client signs it. */
 export async function registration(
 	identity: Identity,

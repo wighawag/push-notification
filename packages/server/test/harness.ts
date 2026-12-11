@@ -11,6 +11,9 @@ export const DOMAIN_A = 'game-a.example';
 export const DOMAIN_B = 'game-b.example';
 export const TOKEN_A = 'token-of-the-service-for-game-a';
 export const TOKEN_B = 'token-of-the-service-for-game-b';
+/** tokens naming their sender (`<sender>@<domain>:<sha256>`): the trigger service's and missiv's for game A */
+export const TRIGGERS_TOKEN_A = 'token-of-the-trigger-service-for-game-a';
+export const MISSIV_TOKEN_A = 'token-of-missiv-for-game-a';
 
 export async function sha256Hex(text: string): Promise<string> {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -21,7 +24,12 @@ export async function testEnv(): Promise<Record<string, string>> {
 	return {
 		VAPID_PUBLIC_KEY: 'unused-the-sender-is-recorded',
 		VAPID_PRIVATE_KEY: 'unused-the-sender-is-recorded',
-		PUSH_TOKENS: `${DOMAIN_A}:${await sha256Hex(TOKEN_A)}, ${DOMAIN_B}:${await sha256Hex(TOKEN_B)}`,
+		PUSH_TOKENS: [
+			`${DOMAIN_A}:${await sha256Hex(TOKEN_A)}`,
+			`${DOMAIN_B}:${await sha256Hex(TOKEN_B)}`,
+			`triggers@${DOMAIN_A}:${await sha256Hex(TRIGGERS_TOKEN_A)}`,
+			`missiv@${DOMAIN_A}:${await sha256Hex(MISSIV_TOKEN_A)}`,
+		].join(', '),
 	};
 }
 

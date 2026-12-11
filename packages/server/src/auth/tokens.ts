@@ -3,12 +3,19 @@ import {fromDomainToOrigin} from 'delegated-identity';
 // GAP-1: a push is made by a service holding a token for the push's domain.
 // The operator configures each token by its SHA-256 (env PUSH_TOKENS), so the
 // configuration holds no secret, and a presented token is compared with every
-// configured hash in constant time.
+// configured hash in constant time. A token may name its sender
+// (`<sender>@<domain>:<sha256>`): a subscription then receives its pushes only
+// if it accepts that sender. A token naming none reaches every subscription.
 
-export type DomainAuthorization = 'authorized' | 'unauthenticated' | 'forbidden';
+/** A sender's name, as a token and a subscription's `senders` write it. */
+export const SENDER_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 
-/** A configured token: the app origin it is for (its domain, normalized) and its SHA-256. */
-type TokenEntry = {domain: string; hash: Uint8Array};
+export type DomainAuthorization =
+	| {result: 'authorized'; /** the token's sender, undefined for a token naming none */ sender?: string}
+	| {result: 'unauthenticated' | 'forbidden'};
+
+/** A configured token: the app origin it is for (its domain, normalized), its sender if named, and its SHA-256. */
+type TokenEntry = {domain: string; sender?: string; hash: Uint8Array};
 
 function hexToBytes(hex: string): Uint8Array {
 	const bytes = new Uint8Array(hex.length / 2);
@@ -29,12 +36,21 @@ export function parseTokens(config: string | undefined): TokenEntry[] {
 		.map((entry) => {
 			// a domain may carry a port (localhost:5173), the hash never has a colon
 			const separator = entry.lastIndexOf(':');
-			const domain = entry.slice(0, separator);
+			const named = entry.slice(0, separator);
 			const hash = entry.slice(separator + 1).toLowerCase();
-			if (separator <= 0 || !/^[0-9a-f]{64}$/.test(hash)) {
-				throw new Error(`PUSH_TOKENS: expected <domain>:<sha256 hex>, got an entry for "${domain || entry}"`);
+			// a domain or origin never has an @ (http://user@host is not an app)
+			const at = named.indexOf('@');
+			const sender = at >= 0 ? named.slice(0, at) : undefined;
+			const domain = at >= 0 ? named.slice(at + 1) : named;
+			if (separator <= 0 || !/^[0-9a-f]{64}$/.test(hash) || domain.length === 0) {
+				throw new Error(`PUSH_TOKENS: expected [<sender>@]<domain>:<sha256 hex>, got an entry for "${named || entry}"`);
 			}
-			return {domain: fromDomainToOrigin(domain), hash: hexToBytes(hash)};
+			if (sender !== undefined && !SENDER_NAME.test(sender)) {
+				throw new Error(
+					`PUSH_TOKENS: a sender is lowercase letters, digits and dashes, starting with a letter (at most 32), got "${sender}"`,
+				);
+			}
+			return {domain: fromDomainToOrigin(domain), sender, hash: hexToBytes(hash)};
 		});
 }
 
@@ -53,8 +69,8 @@ export function bearerToken(header: string | undefined): string | undefined {
 }
 
 /**
- * Whether the token may act on the domain: `unauthenticated` without a token or
- * with one no domain has, `forbidden` with another domain's.
+ * Whether the token may act on the domain, and as which sender: `unauthenticated`
+ * without a token or with one no domain has, `forbidden` with another domain's.
  */
 export async function authorizeDomain(
 	config: string | undefined,
@@ -63,16 +79,21 @@ export async function authorizeDomain(
 ): Promise<DomainAuthorization> {
 	const entries = parseTokens(config);
 	if (!token) {
-		return 'unauthenticated';
+		return {result: 'unauthenticated'};
 	}
 	const presented = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
 	let known = false;
-	let forDomain = false;
+	let forDomain: TokenEntry | undefined;
 	// every entry compared, whatever matched first
 	for (const entry of entries) {
 		const match = equalInConstantTime(presented, entry.hash);
 		known = known || match;
-		forDomain = forDomain || (match && entry.domain === fromDomainToOrigin(domain));
+		if (match && !forDomain && entry.domain === fromDomainToOrigin(domain)) {
+			forDomain = entry;
+		}
 	}
-	return forDomain ? 'authorized' : known ? 'forbidden' : 'unauthenticated';
+	if (forDomain) {
+		return {result: 'authorized', sender: forDomain.sender};
+	}
+	return {result: known ? 'forbidden' : 'unauthenticated'};
 }

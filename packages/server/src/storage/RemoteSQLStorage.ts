@@ -1,18 +1,40 @@
-import {DeliveryClaim, Storage} from './index.js';
+import {DeliveryClaim, Registration, RecordOptions, Storage, accepts} from './index.js';
 import {RemoteSQL} from 'remote-sql';
 import setupDB from '../schema/ts/db.sql.js';
 import {sqlToStatements} from './utils.js';
 import dropTables from '../schema/ts/drop.sql.js';
 import {Subscription} from '../types.js';
 
-type SubscriptionInDB = {
-	address: string;
-	domain: string;
-	subscriptionID: string;
+type RegistrationInDB = {
 	subscription: string;
 	timestamp: number;
-	expiry: number | null;
+	senders: string | null;
+	label: string | null;
 };
+
+/** The join of a subscription and what the account chose for it (no settings row: every sender, no label). */
+const REGISTRATION_COLUMNS = `s.subscription AS subscription, s.timestamp AS timestamp, st.senders AS senders, st.label AS label`;
+const WITH_SETTINGS = `Subscriptions s LEFT JOIN SubscriptionSettings st
+	ON st.address = s.address AND st.domain = s.domain AND st.subscriptionID = s.subscriptionID`;
+
+function sendersFrom(stored: string | null): string[] | null {
+	if (stored === null || stored === undefined) {
+		return null;
+	}
+	const parsed: unknown = JSON.parse(stored);
+	return Array.isArray(parsed) ? parsed.map(String) : null;
+}
+
+function toRegistration(row: RegistrationInDB): Registration {
+	return {
+		subscription: JSON.parse(row.subscription),
+		senders: sendersFrom(row.senders),
+		label: row.label ?? null,
+		lastSeen: Number(row.timestamp) * 1000,
+	};
+}
+
+const seconds = (ms: number) => Math.floor(ms / 1000);
 
 export class RemoteSQLStorage implements Storage {
 	constructor(private db: RemoteSQL) {}
@@ -21,35 +43,91 @@ export class RemoteSQLStorage implements Storage {
 		address: string,
 		domain: string,
 		subscription: Subscription,
-		options: {replaceOtherAccounts?: boolean} = {},
-	): Promise<{replacedAccounts: string[]}> {
-		const record = this.db
-			.prepare(
-				`INSERT INTO Subscriptions (address, domain, subscriptionID, subscription, timestamp, expiry)
-		 VALUES(?1, ?2, ?3, ?4, UNIXEPOCH(), ?5)
-		 ON CONFLICT (address, domain, subscriptionID) DO UPDATE SET
-		 subscription = excluded.subscription, timestamp = excluded.timestamp, expiry = excluded.expiry;`,
-			)
-			.bind(
-				address,
-				domain,
-				subscription.endpoint,
-				JSON.stringify(subscription),
-				subscription.expirationTime ? Math.floor(subscription.expirationTime / 1000) : null,
+		options: RecordOptions,
+	): Promise<{recorded: boolean; replacedAccounts: string[]}> {
+		const endpoint = subscription.endpoint;
+		const now = seconds(options.nowMS);
+		// ?1 address, ?2 domain, ?3 endpoint, ?4 the limit, ?5 now (s): whether the address has room for
+		// this endpoint, its other live subscriptions fewer than the limit (an expired one does not count)
+		const hasRoom = `(SELECT COUNT(*) FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID != ?3
+			AND (expiry IS NULL OR expiry > ?5)) < ?4`;
+		const statements = [
+			// settings left by a subscription removed some other way are not this one's
+			this.db
+				.prepare(
+					`DELETE FROM SubscriptionSettings WHERE address = ?1 AND domain = ?2 AND subscriptionID = ?3
+					 AND NOT EXISTS (SELECT 1 FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID = ?3);`,
+				)
+				.bind(address, domain, endpoint),
+		];
+		let removeOthersAt = -1;
+		if (options.replaceOtherAccounts) {
+			// only if this one is recorded: the device never belongs to two accounts, nor to none, as
+			// another request sees it (one batch, one transaction: libSQL's and D1's)
+			statements.push(
+				this.db
+					.prepare(
+						`DELETE FROM SubscriptionSettings WHERE domain = ?2 AND subscriptionID = ?3 AND address != ?1 AND ${hasRoom};`,
+					)
+					.bind(address, domain, endpoint, options.limit, now),
 			);
-		if (!options.replaceOtherAccounts) {
-			await record.all();
-			return {replacedAccounts: []};
+			removeOthersAt = statements.length;
+			statements.push(
+				this.db
+					.prepare(
+						`DELETE FROM Subscriptions WHERE domain = ?2 AND subscriptionID = ?3 AND address != ?1 AND ${hasRoom}
+						 RETURNING address;`,
+					)
+					.bind(address, domain, endpoint, options.limit, now),
+			);
 		}
-		// one batch, one transaction (libSQL's and D1's batch): the device never
-		// belongs to two accounts, nor to none, as another request sees it
-		const removeOthers = this.db
-			.prepare(
-				`DELETE FROM Subscriptions WHERE domain = ?1 AND subscriptionID = ?2 AND address != ?3 RETURNING address;`,
-			)
-			.bind(domain, subscription.endpoint, address);
-		const [removed] = await this.db.batch<{address: string}>([removeOthers, record]);
-		return {replacedAccounts: removed.results.map((row) => String(row.address)).sort()};
+		const recordAt = statements.length;
+		statements.push(
+			this.db
+				.prepare(
+					`INSERT INTO Subscriptions (address, domain, subscriptionID, subscription, timestamp, expiry)
+					 SELECT ?1, ?2, ?3, ?6, ?5, ?7 WHERE ${hasRoom}
+					 ON CONFLICT (address, domain, subscriptionID) DO UPDATE SET
+					 subscription = excluded.subscription, timestamp = excluded.timestamp, expiry = excluded.expiry
+					 RETURNING subscriptionID;`,
+				)
+				.bind(
+					address,
+					domain,
+					endpoint,
+					options.limit,
+					now,
+					JSON.stringify(subscription),
+					subscription.expirationTime ? seconds(subscription.expirationTime) : null,
+				),
+		);
+		const chosen: string[] = [];
+		if (options.senders !== undefined) chosen.push('senders');
+		if (options.label !== undefined) chosen.push('label');
+		if (chosen.length > 0) {
+			statements.push(
+				this.db
+					.prepare(
+						`INSERT INTO SubscriptionSettings (address, domain, subscriptionID, senders, label)
+						 SELECT ?1, ?2, ?3, ?4, ?5
+						 WHERE EXISTS (SELECT 1 FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID = ?3)
+						 ON CONFLICT (address, domain, subscriptionID) DO UPDATE SET
+						 ${chosen.map((column) => `${column} = excluded.${column}`).join(', ')};`,
+					)
+					.bind(
+						address,
+						domain,
+						endpoint,
+						options.senders !== undefined ? JSON.stringify(options.senders) : null,
+						options.label ?? null,
+					),
+			);
+		}
+		const results = await this.db.batch<{address?: string; subscriptionID?: string}>(statements);
+		const recorded = results[recordAt].results.length > 0;
+		const replacedAccounts =
+			removeOthersAt >= 0 ? results[removeOthersAt].results.map((row) => String(row.address)).sort() : [];
+		return {recorded, replacedAccounts};
 	}
 
 	async getAccountsOf(domain: string, subscriptionID: string): Promise<string[]> {
@@ -60,43 +138,63 @@ export class RemoteSQLStorage implements Storage {
 		return results.map((row) => String(row.address));
 	}
 
-	async getSubscriptions(address: string, domain: string): Promise<Subscription[]> {
-		const statement = this.db.prepare(`SELECT * FROM Subscriptions WHERE address = ?1 AND domain = ?2;`);
-		const {results} = await statement.bind(address, domain).all<SubscriptionInDB>();
-		return results.map((v) => {
-			return JSON.parse(v.subscription);
-		});
+	async getRegistrations(address: string, domain: string): Promise<Registration[]> {
+		const statement = this.db.prepare(
+			`SELECT ${REGISTRATION_COLUMNS} FROM ${WITH_SETTINGS} WHERE s.address = ?1 AND s.domain = ?2
+			 ORDER BY s.timestamp DESC, s.subscriptionID;`,
+		);
+		const {results} = await statement.bind(address, domain).all<RegistrationInDB>();
+		return results.map(toRegistration);
+	}
+
+	async markSeen(domain: string, subscriptionID: string, nowMS: number): Promise<void> {
+		await this.db
+			.prepare(`UPDATE Subscriptions SET timestamp = ?3 WHERE domain = ?1 AND subscriptionID = ?2;`)
+			.bind(domain, subscriptionID, seconds(nowMS))
+			.all();
 	}
 
 	async removeSubscription(subscriptionID: string): Promise<void> {
-		const statement = this.db.prepare(`DELETE FROM Subscriptions WHERE subscriptionID = ?1;`);
-		await statement.bind(subscriptionID).all<Subscription>();
+		await this.db.batch([
+			this.db.prepare(`DELETE FROM SubscriptionSettings WHERE subscriptionID = ?1;`).bind(subscriptionID),
+			this.db.prepare(`DELETE FROM Subscriptions WHERE subscriptionID = ?1;`).bind(subscriptionID),
+		]);
 	}
 
 	async removeSubscriptionOf(address: string, domain: string, subscriptionID: string): Promise<void> {
-		const statement = this.db.prepare(
-			`DELETE FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID = ?3;`,
-		);
-		await statement.bind(address, domain, subscriptionID).all();
+		const where = `WHERE address = ?1 AND domain = ?2 AND subscriptionID = ?3;`;
+		await this.db.batch([
+			this.db.prepare(`DELETE FROM SubscriptionSettings ${where}`).bind(address, domain, subscriptionID),
+			this.db.prepare(`DELETE FROM Subscriptions ${where}`).bind(address, domain, subscriptionID),
+		]);
 	}
 
-	async getSubscription(address: string, domain: string, subscriptionID: string): Promise<Subscription | undefined> {
-		const statement = this.db.prepare(
-			`SELECT * FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND subscriptionID = ?3;`,
-		);
-		const {results} = await statement.bind(address, domain, subscriptionID).all<SubscriptionInDB>();
-		if (results.length === 0) {
-			return undefined;
-		}
-		return JSON.parse(results[0].subscription);
+	async removeSubscriptionsOf(address: string, domain: string): Promise<number> {
+		const [, removed] = await this.db.batch<{subscriptionID: string}>([
+			this.db.prepare(`DELETE FROM SubscriptionSettings WHERE address = ?1 AND domain = ?2;`).bind(address, domain),
+			this.db
+				.prepare(`DELETE FROM Subscriptions WHERE address = ?1 AND domain = ?2 RETURNING subscriptionID;`)
+				.bind(address, domain),
+		]);
+		return removed.results.length;
 	}
 
-	async countLiveSubscriptions(address: string, domain: string, nowMS: number): Promise<number> {
+	async getRegistration(address: string, domain: string, subscriptionID: string): Promise<Registration | undefined> {
 		const statement = this.db.prepare(
-			`SELECT COUNT(*) AS count FROM Subscriptions WHERE address = ?1 AND domain = ?2 AND (expiry IS NULL OR expiry > ?3);`,
+			`SELECT ${REGISTRATION_COLUMNS} FROM ${WITH_SETTINGS}
+			 WHERE s.address = ?1 AND s.domain = ?2 AND s.subscriptionID = ?3;`,
 		);
-		const {results} = await statement.bind(address, domain, Math.floor(nowMS / 1000)).all<{count: number}>();
-		return Number(results[0]?.count ?? 0);
+		const {results} = await statement.bind(address, domain, subscriptionID).all<RegistrationInDB>();
+		return results.length === 0 ? undefined : toRegistration(results[0]);
+	}
+
+	async countLiveSubscriptions(address: string, domain: string, nowMS: number, sender?: string): Promise<number> {
+		const statement = this.db.prepare(
+			`SELECT st.senders AS senders FROM ${WITH_SETTINGS}
+			 WHERE s.address = ?1 AND s.domain = ?2 AND (s.expiry IS NULL OR s.expiry > ?3);`,
+		);
+		const {results} = await statement.bind(address, domain, seconds(nowMS)).all<{senders: string | null}>();
+		return results.filter((row) => accepts(sendersFrom(row.senders), sender)).length;
 	}
 
 	async claimDelivery(

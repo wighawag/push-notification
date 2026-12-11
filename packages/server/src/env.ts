@@ -4,9 +4,12 @@ export type Env = {
 	VAPID_PRIVATE_KEY: string;
 	/**
 	 * The services allowed to push, each scoped to one domain: a list of
-	 * `<domain>:<sha256 of the token, hex>` separated by commas or whitespace.
-	 * A domain may appear more than once (to rotate a token). Unset, every push
-	 * is refused.
+	 * `<sender>@<domain>:<sha256 of the token, hex>` separated by commas or
+	 * whitespace. The sender (lowercase letters, digits and dashes, starting
+	 * with a letter) is the name a subscription accepts or not; an entry
+	 * without one (`<domain>:<sha256>`, as before 0.5.0) reaches every
+	 * subscription. A domain may appear more than once (one per service, or to
+	 * rotate a token). Unset, every push is refused.
 	 */
 	PUSH_TOKENS?: string;
 	/**

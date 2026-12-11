@@ -1,8 +1,13 @@
 import {z} from 'zod';
 import {schemaFor} from 'zod-schema-for';
 import type {Subscription, SubscriptionJSON} from '../types.js';
+import {SENDER_NAME} from '../auth/tokens.js';
 import type {
 	AccountParams,
+	AccountProof,
+	ListedSubscription,
+	RemovalCount,
+	SubscriptionList,
 	DeclarativePushNotification,
 	EndpointParams,
 	ErrorResult,
@@ -76,6 +81,14 @@ export const SubscriptionSchema = schemaFor<SubscriptionJSON, Subscription>()(
 	}),
 );
 
+/** The senders a subscription accepts: 1 to 16 names (see SENDER_NAME). */
+export const SendersSchema = z
+	.array(z.string().regex(SENDER_NAME, 'a sender is lowercase letters, digits and dashes, starting with a letter'))
+	.min(1, 'a subscription accepts at least one sender: unregister it instead')
+	.max(16);
+
+export const LabelSchema = z.string().max(64);
+
 export const SubscriptionRegistrationSchema = schemaFor<
 	SubscriptionRegistration,
 	SubscriptionRegistration<Subscription>
@@ -87,6 +100,8 @@ export const SubscriptionRegistrationSchema = schemaFor<
 		keySet: PublicKeySetSchema,
 		ownershipSignature: OwnershipSignatureSchema,
 		replaceOtherAccounts: z.boolean().optional(),
+		senders: SendersSchema.optional(),
+		label: LabelSchema.optional(),
 	}),
 );
 
@@ -94,7 +109,17 @@ export const SubscriptionRemovalSchema = schemaFor<SubscriptionRemoval>()(
 	z.object({
 		address: z.string(),
 		domain: z.string(),
-		endpoint: z.string(),
+		endpoint: z.string().optional(),
+		id: z.string().optional(),
+		keySet: PublicKeySetSchema,
+		ownershipSignature: OwnershipSignatureSchema,
+	}),
+);
+
+export const AccountProofSchema = schemaFor<AccountProof>()(
+	z.object({
+		address: z.string(),
+		domain: z.string(),
 		keySet: PublicKeySetSchema,
 		ownershipSignature: OwnershipSignatureSchema,
 	}),
@@ -178,8 +203,29 @@ export const RemovalResultSchema = schemaFor<RemovalResult>()(
 );
 
 export const SubscriptionCheckSchema = schemaFor<SubscriptionCheck>()(
-	z.object({success: z.boolean(), registered: z.boolean()}),
+	z.object({
+		success: z.boolean(),
+		registered: z.boolean(),
+		senders: z.array(z.string()).nullable().optional(),
+		label: z.string().nullable().optional(),
+		lastSeen: z.number().optional(),
+	}),
 );
+
+export const ListedSubscriptionSchema = schemaFor<ListedSubscription>()(
+	z.object({
+		id: z.string(),
+		label: z.string().nullable(),
+		lastSeen: z.number(),
+		senders: z.array(z.string()).nullable(),
+	}),
+);
+
+export const SubscriptionListSchema = schemaFor<SubscriptionList>()(
+	z.object({success: z.boolean(), subscriptions: z.array(ListedSubscriptionSchema)}),
+);
+
+export const RemovalCountSchema = schemaFor<RemovalCount>()(z.object({success: z.boolean(), unregistered: z.number()}));
 
 export const SubscriptionAccountsSchema = schemaFor<SubscriptionAccounts>()(
 	z.object({success: z.boolean(), accounts: z.array(z.string())}),
@@ -197,6 +243,7 @@ export const PushResultSchema = schemaFor<PushResult>()(
 		inFlight: z.number(),
 		failed: z.number(),
 		removed: z.number(),
+		skipped: z.number(),
 	}),
 );
 

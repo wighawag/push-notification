@@ -5,18 +5,22 @@ import {Env} from '../env.js';
 import {logs} from 'named-logs';
 import {fromDomainToOrigin, REQUEST_SIGNATURE_HEADER, verifyRequest} from 'delegated-identity';
 import {authorizeDomain, bearerToken} from '../auth/tokens.js';
+import {accepts} from '../storage/index.js';
 import {identityConfigKey, identityVerification, type IdentityVerification} from '../auth/identity-chains.js';
 import {validate} from '../validation.js';
 import {apiRoutes} from './routes.js';
 import type {
 	ErrorResult,
+	ListedSubscription,
 	PublicKeySet,
 	PushResult,
 	RegisteredCount,
 	RegistrationResult,
+	RemovalCount,
 	RemovalResult,
 	SubscriptionAccounts,
 	SubscriptionCheck,
+	SubscriptionList,
 } from './types.js';
 
 export type * from './types.js';
@@ -28,26 +32,35 @@ const CLAIM_TIMEOUT_MS = 60_000;
 /** How long an Idempotency-Key is remembered: a retry later than this delivers again. */
 const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
+/** How many subscriptions an account may have in an app: a new one beyond is refused until one is removed. */
+export const MAX_SUBSCRIPTIONS_PER_ACCOUNT = 20;
 
-function refuse(c: Context, status: 400 | 401 | 403 | 503, message: string) {
+function refuse(c: Context, status: 400 | 401 | 403 | 409 | 503, message: string) {
 	const error: ErrorResult = {success: false, errors: [{message}]};
 	return c.json(error, status);
 }
 
-async function authorize(c: Context<{Bindings: Env}>, domain: string) {
+/** The token's sender (undefined for a token naming none), or the refusal to answer with. */
+async function authorize(c: Context<{Bindings: Env}>, domain: string): Promise<{sender?: string} | Response> {
 	const config = c.get('config');
 	const authorization = await authorizeDomain(
 		config.env.PUSH_TOKENS,
 		bearerToken(c.req.header('Authorization')),
 		domain,
 	);
-	if (authorization === 'unauthenticated') {
+	if (authorization.result === 'unauthenticated') {
 		return refuse(c, 401, 'a token for the domain is required');
 	}
-	if (authorization === 'forbidden') {
+	if (authorization.result !== 'authorized') {
 		return refuse(c, 403, `the token is not for domain ${domain}`);
 	}
-	return undefined;
+	return {sender: authorization.sender};
+}
+
+/** How a list names a subscription: the SHA-256 of its endpoint, hex, so the endpoint never leaves. */
+async function subscriptionIdOf(endpoint: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** The app origin a `domain` names: the key subscriptions, tokens and deliveries are stored under. */
@@ -145,26 +158,90 @@ export function getAPI(options: ServerOptions) {
 			if (proven instanceof Response) {
 				return proven;
 			}
-			const {replacedAccounts} = await c
+			const {recorded, replacedAccounts} = await c
 				.get('config')
 				.storage.recordSubscription(proven.address, proven.origin, registration.subscription, {
 					replaceOtherAccounts: registration.replaceOtherAccounts === true,
+					senders: registration.senders,
+					label: registration.label,
+					nowMS: Date.now(),
+					limit: MAX_SUBSCRIPTIONS_PER_ACCOUNT,
 				});
+			if (!recorded) {
+				return refuse(
+					c,
+					409,
+					`this account already has ${MAX_SUBSCRIPTIONS_PER_ACCOUNT} subscriptions in ${proven.origin}: remove one`,
+				);
+			}
 			const result: RegistrationResult = {success: true, registered: true, replacedAccounts};
 			return c.json(result);
 		})
 		.post(apiRoutes.unregister.path, cacheRawBody, validate('json', apiRoutes.unregister.json), async (c) => {
 			const removal = c.req.valid('json');
+			if ((removal.endpoint === undefined) === (removal.id === undefined)) {
+				return refuse(c, 400, 'invalid json: name the subscription by its endpoint or by its id, exactly one');
+			}
 			const proven = await proveAccount(c, identityOf(c), removal);
 			if (proven instanceof Response) {
 				return proven;
 			}
 			const storage = c.get('config').storage;
-			const existed = !!(await storage.getSubscription(proven.address, proven.origin, removal.endpoint));
-			await storage.removeSubscriptionOf(proven.address, proven.origin, removal.endpoint);
+			let endpoint = removal.endpoint;
+			if (removal.id !== undefined) {
+				const mine = await storage.getRegistrations(proven.address, proven.origin);
+				for (const registration of mine) {
+					if ((await subscriptionIdOf(registration.subscription.endpoint)) === removal.id) {
+						endpoint = registration.subscription.endpoint;
+					}
+				}
+				if (endpoint === undefined) {
+					const result: RemovalResult = {success: true, unregistered: false};
+					return c.json(result);
+				}
+			}
+			const existed = !!(await storage.getRegistration(proven.address, proven.origin, endpoint!));
+			await storage.removeSubscriptionOf(proven.address, proven.origin, endpoint!);
 			const result: RemovalResult = {success: true, unregistered: existed};
 			return c.json(result);
 		})
+		.post(apiRoutes.unregisterAll.path, cacheRawBody, validate('json', apiRoutes.unregisterAll.json), async (c) => {
+			const proven = await proveAccount(c, identityOf(c), c.req.valid('json'));
+			if (proven instanceof Response) {
+				return proven;
+			}
+			const unregistered = await c.get('config').storage.removeSubscriptionsOf(proven.address, proven.origin);
+			const result: RemovalCount = {success: true, unregistered};
+			return c.json(result);
+		})
+		.post(
+			apiRoutes.subscriptionList.path,
+			cacheRawBody,
+			validate('json', apiRoutes.subscriptionList.json),
+			async (c) => {
+				const proven = await proveAccount(c, identityOf(c), c.req.valid('json'));
+				if (proven instanceof Response) {
+					return proven;
+				}
+				const now = Date.now();
+				const registrations = await c.get('config').storage.getRegistrations(proven.address, proven.origin);
+				const subscriptions: ListedSubscription[] = [];
+				// the storage's order: the last seen first
+				for (const registration of registrations) {
+					if (isExpired(registration.subscription, now)) {
+						continue;
+					}
+					subscriptions.push({
+						id: await subscriptionIdOf(registration.subscription.endpoint),
+						label: registration.label,
+						lastSeen: registration.lastSeen,
+						senders: registration.senders,
+					});
+				}
+				const result: SubscriptionList = {success: true, subscriptions};
+				return c.json(result);
+			},
+		)
 		.get(apiRoutes.subscriptionCheck.path, validate('param', apiRoutes.subscriptionCheck.param), async (c) => {
 			const config = c.get('config');
 			const storage = config.storage;
@@ -174,25 +251,42 @@ export function getAPI(options: ServerOptions) {
 			const domain = appOrigin(params.domain);
 			const subscriptionID = params.subscriptionID;
 
-			const subscription = await storage.getSubscription(address, domain, subscriptionID);
-			const result: SubscriptionCheck = {success: true, registered: !!subscription};
+			const now = Date.now();
+			await storage.markSeen(domain, subscriptionID, now);
+			const registration = await storage.getRegistration(address, domain, subscriptionID);
+			const result: SubscriptionCheck = registration
+				? {
+						success: true,
+						registered: true,
+						senders: registration.senders,
+						label: registration.label,
+						lastSeen: registration.lastSeen,
+					}
+				: {success: true, registered: false};
 			return c.json(result);
 		})
 		.get(apiRoutes.subscriptionAccounts.path, validate('param', apiRoutes.subscriptionAccounts.param), async (c) => {
 			const params = c.req.valid('param');
-			const accounts = await c.get('config').storage.getAccountsOf(appOrigin(params.domain), params.subscriptionID);
+			const storage = c.get('config').storage;
+			await storage.markSeen(appOrigin(params.domain), params.subscriptionID, Date.now());
+			const accounts = await storage.getAccountsOf(appOrigin(params.domain), params.subscriptionID);
 			const result: SubscriptionAccounts = {success: true, accounts};
 			return c.json(result);
 		})
 		.get(apiRoutes.registeredCount.path, validate('param', apiRoutes.registeredCount.param), async (c) => {
 			const params = c.req.valid('param');
 			const domain = appOrigin(params.domain);
-			const refused = await authorize(c, domain);
-			if (refused) {
-				return refused;
+			const authorized = await authorize(c, domain);
+			if (authorized instanceof Response) {
+				return authorized;
 			}
 			const storage = c.get('config').storage;
-			const count = await storage.countLiveSubscriptions(params.address.toLowerCase(), domain, Date.now());
+			const count = await storage.countLiveSubscriptions(
+				params.address.toLowerCase(),
+				domain,
+				Date.now(),
+				authorized.sender,
+			);
 			const result: RegisteredCount = {success: true, registered: count > 0, count};
 			return c.json(result);
 		})
@@ -200,9 +294,9 @@ export function getAPI(options: ServerOptions) {
 			const config = c.get('config');
 			const storage = config.storage;
 			const push = c.req.valid('json');
-			const refused = await authorize(c, appOrigin(push.domain));
-			if (refused) {
-				return refused;
+			const authorized = await authorize(c, appOrigin(push.domain));
+			if (authorized instanceof Response) {
+				return authorized;
 			}
 			const address = push.address.toLowerCase();
 			const domain = appOrigin(push.domain);
@@ -223,16 +317,21 @@ export function getAPI(options: ServerOptions) {
 				inFlight: 0,
 				failed: 0,
 				removed: 0,
+				skipped: 0,
 			};
 			// the message as sent, unknown keys included (see PushSchema), not the schema's output
 			const asSent: {message: unknown} = await c.req.json();
 			const payload = JSON.stringify(asSent.message);
-			const subscriptions = await storage.getSubscriptions(address, domain);
-			for (const subscription of subscriptions) {
+			const registrations = await storage.getRegistrations(address, domain);
+			for (const {subscription, senders} of registrations) {
 				const subscriptionID = subscription.endpoint;
 				if (isExpired(subscription, now)) {
 					await storage.removeSubscription(subscriptionID);
 					result.removed++;
+					continue;
+				}
+				if (!accepts(senders, authorized.sender)) {
+					result.skipped++;
 					continue;
 				}
 				if (key) {

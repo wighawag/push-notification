@@ -24,7 +24,9 @@ type RouteDescription = {
 	json?: StandardSchemaV1;
 	param?: StandardSchemaV1;
 	response: StandardSchemaV1;
-	refusals?: readonly (400 | 401 | 403 | 503)[];
+	refusals?: readonly (400 | 401 | 403 | 409 | 503)[];
+	/** a refusal's description where it means something else than `statusDescriptions` says */
+	refusalDescriptions?: Partial<Record<400 | 401 | 403 | 409 | 503, string>>;
 	alsoAnswer?: readonly (409 | 502)[];
 	headers?: readonly Header[];
 };
@@ -36,7 +38,10 @@ function describe(route: RouteDescription) {
 		200: {description: 'success', content: json(route.response)},
 	};
 	for (const status of route.refusals ?? []) {
-		responses[status] = {description: statusDescriptions[status], content: json(ErrorResultSchema)};
+		responses[status] = {
+			description: route.refusalDescriptions?.[status] ?? statusDescriptions[status],
+			content: json(ErrorResultSchema),
+		};
 	}
 	for (const status of route.alsoAnswer ?? []) {
 		responses[status] = {description: statusDescriptions[status], content: json(route.response)};

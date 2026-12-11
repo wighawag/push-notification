@@ -45,20 +45,64 @@ export type SubscriptionRegistration<S extends SubscriptionJSON = SubscriptionJS
 	 * accounts of one app, each receiving its own.
 	 */
 	replaceOtherAccounts?: boolean;
+	/**
+	 * The senders this subscription accepts pushes from (a token names its
+	 * sender, see PUSH_TOKENS), 1 to 16 names of lowercase letters, digits and
+	 * dashes: it replaces the stored list. Without it, a registration keeps
+	 * what is stored, and a new subscription accepts every sender.
+	 */
+	senders?: string[];
+	/**
+	 * How the account's list names this subscription ("Firefox on Android",
+	 * an embedding app's own name), at most 64 characters. Without it, a
+	 * registration keeps what is stored (none for a new subscription).
+	 */
+	label?: string;
 };
 
 /**
  * POST /unregister's body, signed as /register is: removes the subscription
- * (its endpoint) registered for `address` in the app, so a device stops
- * receiving the account's notifications (a logout, an account switch).
+ * registered for `address` in the app, named by its `endpoint` or by its `id`
+ * (as the list names it), exactly one of the two, so a device stops receiving
+ * the account's notifications (a logout, an account switch, a Remove in a list).
  */
 export type SubscriptionRemoval = {
 	address: string;
 	domain: string;
-	endpoint: string;
+	endpoint?: string;
+	/** the subscription's id in POST /subscriptions's answer */
+	id?: string;
 	keySet: PublicKeySet;
 	ownershipSignature: `0x${string}`;
 };
+
+/**
+ * The body of the signed requests that name only the account in the app
+ * (POST /subscriptions, POST /unregister-all), signed as /register is.
+ */
+export type AccountProof = {
+	address: string;
+	domain: string;
+	keySet: PublicKeySet;
+	ownershipSignature: `0x${string}`;
+};
+
+/** One subscription of the account in the app, as POST /subscriptions lists it. */
+export type ListedSubscription = {
+	/** the SHA-256 of its endpoint, hex: the endpoint itself never leaves the server */
+	id: string;
+	label: string | null;
+	/** when it last registered or the app read its status, in ms since the epoch */
+	lastSeen: number;
+	/** the senders it accepts, null for every sender */
+	senders: string[] | null;
+};
+
+/** POST /subscriptions's answer: the account's subscriptions in the app, the last seen first. */
+export type SubscriptionList = {success: boolean; subscriptions: ListedSubscription[]};
+
+/** POST /unregister-all's answer: how many of the account's subscriptions in the app it removed. */
+export type RemovalCount = {success: boolean; unregistered: number};
 
 type NotificationAction = {
 	action: string;
@@ -119,6 +163,8 @@ export type PushResult = {
 	failed: number;
 	/** subscriptions removed: expired, or gone at the push service (404, 410) */
 	removed: number;
+	/** subscriptions that do not accept the token's sender, sent nothing */
+	skipped: number;
 };
 
 /**
@@ -131,8 +177,18 @@ export type RegistrationResult = {success: boolean; registered: boolean; replace
 /** POST /unregister's answer: `unregistered` is false when nothing was registered. */
 export type RemovalResult = {success: boolean; unregistered: boolean};
 
-/** GET /registered/:address/:domain/:subscriptionID's answer: whether that subscription is registered. */
-export type SubscriptionCheck = {success: boolean; registered: boolean};
+/**
+ * GET /registered/:address/:domain/:subscriptionID's answer: whether that
+ * subscription is registered and, when it is, the senders it accepts (null for
+ * every sender), its label and when it was last seen (ms), now.
+ */
+export type SubscriptionCheck = {
+	success: boolean;
+	registered: boolean;
+	senders?: string[] | null;
+	label?: string | null;
+	lastSeen?: number;
+};
 
 /**
  * GET /accounts/:domain/:subscriptionID's answer: the accounts (lowercased,
@@ -144,7 +200,10 @@ export type SubscriptionAccounts = {success: boolean; accounts: string[]};
 /** The path of GET /accounts/:domain/:subscriptionID (the subscription's endpoint, URL-encoded). */
 export type EndpointParams = {domain: string; subscriptionID: string};
 
-/** GET /registered/:address/:domain's answer (token-authenticated): the account's live subscriptions in the app. */
+/**
+ * GET /registered/:address/:domain's answer (token-authenticated): the account's
+ * live subscriptions in the app that accept the token's sender.
+ */
 export type RegisteredCount = {success: boolean; registered: boolean; count: number};
 
 /** The path of GET /registered/:address/:domain. `domain` is a bare host or an origin, as in the bodies. */

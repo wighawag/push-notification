@@ -33,20 +33,35 @@ describe('the OpenAPI document, generated from the schemas that validate the API
 			'/api/register',
 			'/api/registered/{address}/{domain}',
 			'/api/registered/{address}/{domain}/{subscriptionID}',
+			'/api/subscriptions',
 			'/api/unregister',
+			'/api/unregister-all',
 		]);
 	});
 
 	it('describes the bodies, headers and answers of the signed writes', () => {
-		for (const path of ['/api/register', '/api/unregister']) {
+		for (const path of ['/api/register', '/api/unregister', '/api/unregister-all', '/api/subscriptions']) {
 			const op = operation(path, 'post');
 			expect(Object.keys(op.requestBody!.content['application/json'].schema.properties!)).toContain(
 				'ownershipSignature',
 			);
 			expect(parameters(op, 'header')).toEqual(['SIGNATURE']);
-			expect(Object.keys(op.responses).sort()).toEqual(['200', '400', '401', '403', '503']);
+			expect(Object.keys(op.responses).sort()).toEqual(
+				path === '/api/register' ? ['200', '400', '401', '403', '409', '503'] : ['200', '400', '401', '403', '503'],
+			);
 			expect(responseKeys(op, 403)).toEqual(['success', 'errors']);
 		}
+		expect((operation('/api/register', 'post').responses[409] as {description?: string}).description).toContain(
+			'20 subscriptions',
+		);
+		expect(
+			Object.keys(operation('/api/register', 'post').requestBody!.content['application/json'].schema.properties!),
+		).toEqual(expect.arrayContaining(['senders', 'label']));
+		expect(
+			Object.keys(operation('/api/unregister', 'post').requestBody!.content['application/json'].schema.properties!),
+		).toEqual(expect.arrayContaining(['endpoint', 'id']));
+		expect(responseKeys(operation('/api/unregister-all', 'post'), 200)).toEqual(['success', 'unregistered']);
+		expect(responseKeys(operation('/api/subscriptions', 'post'), 200)).toEqual(['success', 'subscriptions']);
 		expect(responseKeys(operation('/api/register', 'post'), 200)).toEqual([
 			'success',
 			'registered',
@@ -70,14 +85,14 @@ describe('the OpenAPI document, generated from the schemas that validate the API
 		expect(parameters(op, 'header')).toEqual(['Authorization', 'Idempotency-Key']);
 		expect(Object.keys(op.responses).sort()).toEqual(['200', '400', '401', '403', '409', '502']);
 		for (const status of [200, 409, 502]) {
-			expect(responseKeys(op, status)).toContain('alreadyDelivered');
+			expect(responseKeys(op, status)).toEqual(expect.arrayContaining(['alreadyDelivered', 'skipped']));
 		}
 	});
 
 	it('describes the paths of the reads', () => {
 		const check = operation('/api/registered/{address}/{domain}/{subscriptionID}', 'get');
 		expect(parameters(check, 'path')).toEqual(['address', 'domain', 'subscriptionID']);
-		expect(responseKeys(check, 200)).toEqual(['success', 'registered']);
+		expect(responseKeys(check, 200)).toEqual(['success', 'registered', 'senders', 'label', 'lastSeen']);
 		const count = operation('/api/registered/{address}/{domain}', 'get');
 		expect(parameters(count, 'path')).toEqual(['address', 'domain']);
 		expect(parameters(count, 'header')).toEqual(['Authorization']);

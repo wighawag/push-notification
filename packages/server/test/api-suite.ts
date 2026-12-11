@@ -1,6 +1,6 @@
 // The API's behaviour, as every platform must serve it. A platform's test calls
 // `describeAPI` with a function building its app; nothing here opens a port.
-import {beforeEach, describe, expect, it} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {
 	createContractIdentity,
 	createIdentity,
@@ -13,6 +13,8 @@ import {
 	signLegacyRequest,
 	registration,
 	removal,
+	signedPost,
+	subscriptionId,
 	type Identity,
 	type SubscriptionJSON,
 } from './protocol.js';
@@ -21,6 +23,8 @@ import {
 	DOMAIN_B,
 	TOKEN_A,
 	TOKEN_B,
+	MISSIV_TOKEN_A,
+	TRIGGERS_TOKEN_A,
 	freshDatabase,
 	recordingSender,
 	scriptedChain,
@@ -621,6 +625,367 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 			});
 		});
 
+		describe('per subscription: the senders it accepts, a label, last seen, a list, a limit', () => {
+			const at = (path: string) => (identity: Identity, endpoint: string) =>
+				`/api/${path}/${identity.address}/${DOMAIN_A}/${encodeURIComponent(endpoint)}`;
+			const statusOf = at('registered');
+
+			async function registerWith(
+				identity: Identity,
+				extra: Record<string, unknown>,
+				subscription = newSubscription(),
+			) {
+				const response = await request('/api/register', await registration(identity, subscription, {extra}));
+				expect(response.status, await response.clone().text()).toBe(200);
+				return subscription;
+			}
+
+			async function list(identity: Identity) {
+				const response = await request('/api/subscriptions', await signedPost(identity, '/api/subscriptions'));
+				expect(response.status, await response.clone().text()).toBe(200);
+				return ((await response.json()) as {subscriptions: Record<string, unknown>[]}).subscriptions;
+			}
+
+			describe('senders: a push names its sender by its token, and reaches only the subscriptions accepting it', () => {
+				it('a subscription registered without senders accepts every sender', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const phone = await register(alice);
+					for (const token of [TRIGGERS_TOKEN_A, MISSIV_TOKEN_A, TOKEN_A]) {
+						expect((await push({address: alice.address, domain: DOMAIN_A, message}, {token})).status).toBe(200);
+					}
+					expect(sender.deliveredTo(phone.endpoint)).toBe(3);
+					expect(await (await request(statusOf(alice, phone.endpoint))).json()).toMatchObject({
+						registered: true,
+						senders: null,
+					});
+				});
+
+				it('a sender the subscription does not accept is skipped, a token naming no sender reaches it as before', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const phone = await registerWith(alice, {senders: ['triggers']});
+					const laptop = await register(alice);
+					const fromMissiv = await push({address: alice.address, domain: DOMAIN_A, message}, {token: MISSIV_TOKEN_A});
+					expect(fromMissiv.status).toBe(200);
+					expect(await fromMissiv.json()).toMatchObject({success: true, delivered: 1, skipped: 1});
+					expect(sender.deliveredTo(phone.endpoint)).toBe(0);
+					expect(sender.deliveredTo(laptop.endpoint)).toBe(1);
+					const fromTriggers = await push(
+						{address: alice.address, domain: DOMAIN_A, message},
+						{token: TRIGGERS_TOKEN_A},
+					);
+					expect(await fromTriggers.json()).toMatchObject({delivered: 2, skipped: 0});
+					const fromAnyone = await push({address: alice.address, domain: DOMAIN_A, message}, {token: TOKEN_A});
+					expect(await fromAnyone.json()).toMatchObject({delivered: 2, skipped: 0});
+					expect(sender.deliveredTo(phone.endpoint)).toBe(2);
+				});
+
+				it("a sender's token is still for one domain", async () => {
+					const alice = await createIdentity(DOMAIN_B);
+					await register(alice);
+					const response = await push({address: alice.address, domain: DOMAIN_B, message}, {token: MISSIV_TOKEN_A});
+					expect(response.status).toBe(403);
+					expect(sender.sent).toHaveLength(0);
+				});
+
+				it('registering again without senders keeps them; with senders, replaces them', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const phone = await registerWith(alice, {senders: ['triggers']});
+					await register(alice, phone);
+					expect(await (await request(statusOf(alice, phone.endpoint))).json()).toMatchObject({senders: ['triggers']});
+					await registerWith(alice, {senders: ['missiv', 'triggers']}, phone);
+					expect(await (await request(statusOf(alice, phone.endpoint))).json()).toMatchObject({
+						senders: ['missiv', 'triggers'],
+					});
+					await push({address: alice.address, domain: DOMAIN_A, message}, {token: MISSIV_TOKEN_A});
+					expect(sender.deliveredTo(phone.endpoint)).toBe(1);
+				});
+
+				it('a subscription removed and registered again starts over, accepting every sender', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const phone = await registerWith(alice, {senders: ['triggers'], label: 'Phone'});
+					await request('/api/unregister', await removal(alice, phone.endpoint));
+					await register(alice, phone);
+					expect(await (await request(statusOf(alice, phone.endpoint))).json()).toMatchObject({
+						senders: null,
+						label: null,
+					});
+					const gone = await registerWith(alice, {senders: ['triggers']});
+					sender.answer(gone.endpoint, 410);
+					await push({address: alice.address, domain: DOMAIN_A, message});
+					await register(alice, gone);
+					expect(await (await request(statusOf(alice, gone.endpoint))).json()).toMatchObject({senders: null});
+				});
+
+				it('the count a sender reads is of the subscriptions accepting it', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					await registerWith(alice, {senders: ['triggers']});
+					await register(alice);
+					const count = async (token: string) =>
+						(
+							await request(`/api/registered/${alice.address}/${DOMAIN_A}`, {
+								headers: {Authorization: `Bearer ${token}`},
+							})
+						).json();
+					expect(await count(MISSIV_TOKEN_A)).toEqual({success: true, registered: true, count: 1});
+					expect(await count(TRIGGERS_TOKEN_A)).toEqual({success: true, registered: true, count: 2});
+					expect(await count(TOKEN_A)).toEqual({success: true, registered: true, count: 2});
+				});
+
+				it('refuses an empty list (unregister instead), a malformed name, and more than 16', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					for (const senders of [[], ['Missiv'], ['a b'], Array.from({length: 17}, (_, i) => `s${i}`)]) {
+						const response = await request(
+							'/api/register',
+							await registration(alice, newSubscription(), {extra: {senders}}),
+						);
+						expect(response.status, JSON.stringify(senders)).toBe(400);
+					}
+				});
+			});
+
+			describe('a label, sent by the app', () => {
+				it('is kept as sent, kept by a registration without one, and replaced by one with one', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const phone = await registerWith(alice, {label: 'Firefox on Android'});
+					expect(await (await request(statusOf(alice, phone.endpoint))).json()).toMatchObject({
+						label: 'Firefox on Android',
+					});
+					await register(alice, phone);
+					expect(await (await request(statusOf(alice, phone.endpoint))).json()).toMatchObject({
+						label: 'Firefox on Android',
+					});
+					await registerWith(alice, {label: 'My game app'}, phone);
+					expect(await (await request(statusOf(alice, phone.endpoint))).json()).toMatchObject({label: 'My game app'});
+				});
+
+				it('is refused beyond 64 characters', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const response = await request(
+						'/api/register',
+						await registration(alice, newSubscription(), {extra: {label: 'x'.repeat(65)}}),
+					);
+					expect(response.status).toBe(400);
+				});
+			});
+
+			describe('last seen, and the list of where the account is notified', () => {
+				afterEach(() => {
+					vi.useRealTimers();
+				});
+
+				it('lists the subscriptions of the account in the app, newest seen first, by an id that is not the endpoint', async () => {
+					vi.useFakeTimers({toFake: ['Date']});
+					const alice = await createIdentity(DOMAIN_A);
+					const bob = await createIdentity(DOMAIN_A);
+					const aliceOnB = await createIdentity(DOMAIN_B);
+					vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+					const phone = await registerWith(alice, {label: 'Phone', senders: ['triggers']});
+					vi.setSystemTime(new Date('2026-12-02T10:00:00Z'));
+					const laptop = await registerWith(alice, {label: 'Laptop'});
+					await register(bob);
+					await register(aliceOnB);
+					const listed = await list(alice);
+					expect(listed).toEqual([
+						{
+							id: subscriptionId(laptop.endpoint),
+							label: 'Laptop',
+							lastSeen: Date.parse('2026-12-02T10:00:00Z'),
+							senders: null,
+						},
+						{
+							id: subscriptionId(phone.endpoint),
+							label: 'Phone',
+							lastSeen: Date.parse('2026-12-01T10:00:00Z'),
+							senders: ['triggers'],
+						},
+					]);
+					expect(JSON.stringify(listed)).not.toContain(phone.endpoint);
+				});
+
+				it('is seen again when it registers, or when the app reads its status or its accounts', async () => {
+					vi.useFakeTimers({toFake: ['Date']});
+					const alice = await createIdentity(DOMAIN_A);
+					vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+					const phone = await register(alice);
+					const laptop = await register(alice);
+					const seen = async () =>
+						Object.fromEntries((await list(alice)).map((s) => [s.id as string, s.lastSeen as number]));
+					vi.setSystemTime(new Date('2026-12-03T10:00:00Z'));
+					await request(statusOf(alice, phone.endpoint));
+					expect(await seen()).toEqual({
+						[subscriptionId(phone.endpoint)]: Date.parse('2026-12-03T10:00:00Z'),
+						[subscriptionId(laptop.endpoint)]: Date.parse('2026-12-01T10:00:00Z'),
+					});
+					vi.setSystemTime(new Date('2026-12-04T10:00:00Z'));
+					await request(`/api/accounts/${DOMAIN_A}/${encodeURIComponent(laptop.endpoint)}`);
+					vi.setSystemTime(new Date('2026-12-05T10:00:00Z'));
+					await register(alice, phone);
+					expect(await seen()).toEqual({
+						[subscriptionId(phone.endpoint)]: Date.parse('2026-12-05T10:00:00Z'),
+						[subscriptionId(laptop.endpoint)]: Date.parse('2026-12-04T10:00:00Z'),
+					});
+					expect(await (await request(statusOf(alice, phone.endpoint))).json()).toMatchObject({
+						lastSeen: Date.parse('2026-12-05T10:00:00Z'),
+					});
+				});
+
+				it("refuses to list another account's subscriptions, or without the signature", async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const mallory = await createIdentity(DOMAIN_A);
+					await register(alice);
+					const forged = await request(
+						'/api/subscriptions',
+						await signedPost(mallory, '/api/subscriptions', {}, {address: alice.address}),
+					);
+					expect(forged.status).toBe(403);
+					const init = await signedPost(alice, '/api/subscriptions');
+					const unsigned = await request('/api/subscriptions', {
+						...init,
+						headers: {'content-type': 'application/json'},
+					});
+					expect(unsigned.status).toBe(401);
+				});
+			});
+
+			describe('remove one, or all', () => {
+				it('/unregister removes a subscription by its id', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const phone = await register(alice);
+					const laptop = await register(alice);
+					const response = await request(
+						'/api/unregister',
+						await signedPost(alice, '/api/unregister', {id: subscriptionId(phone.endpoint)}),
+					);
+					expect(await response.json()).toEqual({success: true, unregistered: true});
+					await push({address: alice.address, domain: DOMAIN_A, message});
+					expect(sender.deliveredTo(phone.endpoint)).toBe(0);
+					expect(sender.deliveredTo(laptop.endpoint)).toBe(1);
+					const again = await request(
+						'/api/unregister',
+						await signedPost(alice, '/api/unregister', {id: subscriptionId(phone.endpoint)}),
+					);
+					expect(await again.json()).toEqual({success: true, unregistered: false});
+				});
+
+				it("/unregister by id removes only the account's own", async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const bob = await createIdentity(DOMAIN_A);
+					const shared = newSubscription();
+					await register(alice, shared);
+					await register(bob, shared);
+					await request(
+						'/api/unregister',
+						await signedPost(alice, '/api/unregister', {id: subscriptionId(shared.endpoint)}),
+					);
+					await push({address: bob.address, domain: DOMAIN_A, message});
+					expect(sender.deliveredTo(shared.endpoint)).toBe(1);
+				});
+
+				it('/unregister needs an endpoint or an id, not both', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const phone = await register(alice);
+					const neither = await request('/api/unregister', await signedPost(alice, '/api/unregister'));
+					expect(neither.status).toBe(400);
+					const both = await request(
+						'/api/unregister',
+						await signedPost(alice, '/api/unregister', {endpoint: phone.endpoint, id: subscriptionId(phone.endpoint)}),
+					);
+					expect(both.status).toBe(400);
+				});
+
+				it("/unregister-all removes every subscription of the account in the app, and only the account's", async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const bob = await createIdentity(DOMAIN_A);
+					const aliceOnB = await createIdentity(DOMAIN_B);
+					const shared = newSubscription();
+					await register(alice, shared);
+					const phone = await register(alice);
+					await register(bob, shared);
+					const elsewhere = await register(aliceOnB);
+					const response = await request('/api/unregister-all', await signedPost(alice, '/api/unregister-all'));
+					expect(response.status).toBe(200);
+					expect(await response.json()).toEqual({success: true, unregistered: 2});
+					expect(await list(alice)).toEqual([]);
+					await push({address: alice.address, domain: DOMAIN_A, message});
+					expect(sender.deliveredTo(phone.endpoint)).toBe(0);
+					await push({address: bob.address, domain: DOMAIN_A, message});
+					expect(sender.deliveredTo(shared.endpoint)).toBe(1);
+					await push({address: aliceOnB.address, domain: DOMAIN_B, message}, {token: TOKEN_B});
+					expect(sender.deliveredTo(elsewhere.endpoint)).toBe(1);
+				});
+
+				it("/unregister-all refuses another account's signature", async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const mallory = await createIdentity(DOMAIN_A);
+					await register(alice);
+					const response = await request(
+						'/api/unregister-all',
+						await signedPost(mallory, '/api/unregister-all', {}, {address: alice.address}),
+					);
+					expect(response.status).toBe(403);
+					expect(await list(alice)).toHaveLength(1);
+				});
+			});
+
+			describe('at most 20 subscriptions per account and app', () => {
+				async function registerTwenty(identity: Identity) {
+					const all: SubscriptionJSON[] = [];
+					for (let i = 0; i < 20; i++) {
+						all.push(await register(identity));
+					}
+					return all;
+				}
+
+				it('refuses a 21st with 409 and a message saying what to do', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					await registerTwenty(alice);
+					const response = await request('/api/register', await registration(alice, newSubscription()));
+					expect(response.status).toBe(409);
+					const body = (await response.json()) as {success: boolean; errors: {message: string}[]};
+					expect(body.success).toBe(false);
+					expect(body.errors[0].message).toContain('20 subscriptions');
+					expect(body.errors[0].message).toContain('remove one');
+					expect(await list(alice)).toHaveLength(20);
+				});
+
+				it('registers one of the 20 again, and a new one once one is removed', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const [first] = await registerTwenty(alice);
+					await registerWith(alice, {senders: ['missiv']}, first);
+					await request('/api/unregister', await removal(alice, first.endpoint));
+					await register(alice);
+				});
+
+				it('counts neither expired subscriptions, nor other accounts or apps', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const bob = await createIdentity(DOMAIN_A);
+					const aliceOnB = await createIdentity(DOMAIN_B);
+					for (let i = 0; i < 19; i++) {
+						await register(alice);
+					}
+					await register(alice, newSubscription({expirationTime: Date.now() - 1000}));
+					await register(bob);
+					await register(aliceOnB);
+					await register(alice);
+					expect(await list(alice)).toHaveLength(20);
+				});
+
+				it('a refused registration with replaceOtherAccounts removes nothing', async () => {
+					const alice = await createIdentity(DOMAIN_A);
+					const bob = await createIdentity(DOMAIN_A);
+					await registerTwenty(alice);
+					const bobs = await register(bob);
+					const response = await request(
+						'/api/register',
+						await registration(alice, bobs, {extra: {replaceOtherAccounts: true}}),
+					);
+					expect(response.status).toBe(409);
+					await push({address: bob.address, domain: DOMAIN_A, message});
+					expect(sender.deliveredTo(bobs.endpoint)).toBe(1);
+				});
+			});
+		});
+
 		describe('without an identity chain: verified as before any chain existed', () => {
 			it('registers an account without code and never makes or reads a chain', async () => {
 				await register(await createIdentity(DOMAIN_A));
@@ -859,7 +1224,6 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 						'/api/unregister',
 						json({address: '0x1', domain: DOMAIN_A, keySet: {signing: {}}, ownershipSignature: '0x1'}),
 					),
-					'endpoint',
 					'keySet.signing.publicKey',
 					'keySet.encryption',
 				);

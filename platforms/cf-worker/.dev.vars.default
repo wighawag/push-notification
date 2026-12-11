@@ -2,7 +2,7 @@ NAMED_LOGS=*
 NAMED_LOGS_LEVEL=6
 VAPID_PUBLIC_KEY=
 VAPID_PRIVATE_KEY=
-# <domain>:<sha256 hex of the token>, comma separated, one per calling service
+# <sender>@<domain>:<sha256 hex of the token>, comma separated, one per calling service (<domain>:<sha256>, naming no sender, reaches every subscription)
 PUSH_TOKENS=
 # optional: the VAPID contact, and the origin request signatures name
 VAPID_SUBJECT=
