@@ -71,6 +71,13 @@ describe('webPushSender: the VAPID subject', () => {
 		}
 	});
 
+	it('says which VAPID key is not set', async () => {
+		const unset = {VAPID_PUBLIC_KEY: keys.publicKey} as Env;
+		const result = await webPushSender(unset)(await subscription(), '{}', {ttl: 60});
+		expect(result).toEqual({ok: false, status: 0, body: 'Vapid private key is empty'});
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it('accepts real-world contacts as they are: plus-addressing, subdomains, a port, a path', async () => {
 		for (const subject of [
 			'mailto:ops@example.com',

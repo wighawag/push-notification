@@ -46,7 +46,7 @@ function retryAfterOf(response: Response): number | undefined {
 }
 
 /** A VAPID key as RFC 8292 sends it, base64url without padding, whatever its secret was set with (a line ending). */
-const cleanKey = (key: string) => key.trim().replace(/=+$/, '');
+const cleanKey = (key: string | undefined) => (key ?? '').trim().replace(/=+$/, '');
 
 /** The production sender: Web Push, signed with the env's VAPID keys. */
 export function webPushSender(env: Env): PushSender {
