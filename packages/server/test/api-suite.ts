@@ -531,6 +531,78 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 			});
 		});
 
+		describe('POST /push: a device its push service refuses, one asking to wait, one that hangs', () => {
+			it('a device refused for good does not fail the push that reached another, and stays registered', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				const laptop = await register(alice);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				for (const status of [400, 401, 403, 413]) {
+					sender.answer(laptop.endpoint, status);
+					const response = await push(body, {idempotencyKey: `k${status}`});
+					expect(response.status, String(status)).toBe(200);
+					expect(await response.json()).toMatchObject({success: true, delivered: 1, refused: 1, failed: 0, removed: 0});
+				}
+				expect(sender.deliveredTo(phone.endpoint)).toBe(4);
+				expect(await (await push(body)).json()).toMatchObject({delivered: 2, refused: 0});
+			});
+
+			it('answers 422 when no device has it and every one refused, so the sender records it and does not retry', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				sender.answer(phone.endpoint, 403);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				const response = await push(body, {idempotencyKey: 'k'});
+				expect(response.status).toBe(422);
+				expect(await response.json()).toMatchObject({success: false, delivered: 0, refused: 1, failed: 0});
+				// sent again under the same key (the operator corrected the VAPID keys), it is delivered
+				expect(await (await push(body, {idempotencyKey: 'k'})).json()).toMatchObject({success: true, delivered: 1});
+			});
+
+			it('any other failure is worth a retry: 502, and the retry leaves out who has it', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				const laptop = await register(alice);
+				const tablet = await register(alice);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				for (const status of [0, 406, 408, 429, 500, 503]) {
+					sender.answer(laptop.endpoint, status);
+					sender.answer(tablet.endpoint, 403);
+					const response = await push(body, {idempotencyKey: `k${status}`});
+					expect(response.status, String(status)).toBe(502);
+					expect(response.headers.has('retry-after')).toBe(false);
+					expect(await response.json()).toMatchObject({success: false, delivered: 1, failed: 1, refused: 1});
+				}
+				expect(await (await push(body, {idempotencyKey: 'k503'})).json()).toMatchObject({
+					success: true,
+					delivered: 2,
+					alreadyDelivered: 1,
+				});
+				expect(sender.deliveredTo(phone.endpoint)).toBe(6);
+			});
+
+			it('passes on the longest wait a push service asked for', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				for (const answer of [503, {status: 429, retryAfterSeconds: 120}, {status: 503, retryAfterSeconds: 30}]) {
+					sender.answer((await register(alice)).endpoint, answer);
+				}
+				const response = await push({address: alice.address, domain: DOMAIN_A, message});
+				expect(response.status).toBe(502);
+				expect(response.headers.get('retry-after')).toBe('120');
+			});
+
+			it('a push service that does not answer holds back no other device', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const devices = [await register(alice), await register(alice), await register(alice)];
+				const releases = devices.slice(0, 2).map((device) => sender.hold(device.endpoint));
+				const pushed = push({address: alice.address, domain: DOMAIN_A, message});
+				await vi.waitFor(() => expect(sender.deliveredTo(devices[2].endpoint)).toBe(1));
+				expect(sender.sent).toHaveLength(1);
+				releases.forEach((release) => release());
+				expect(await (await pushed).json()).toMatchObject({success: true, delivered: 3});
+			});
+		});
+
 		describe('POST /push: how long a message waits, what replaces it, and how large it is', () => {
 			it('waits one day by default, or for the ttl the sender gives, 0 (now or never) included', async () => {
 				const alice = await createIdentity(DOMAIN_A);

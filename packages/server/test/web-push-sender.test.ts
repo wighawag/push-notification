@@ -112,3 +112,40 @@ describe('webPushSender: the VAPID subject', () => {
 		}
 	});
 });
+
+describe('webPushSender: what the push service answers', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	async function answered(answer: (init: RequestInit) => Promise<Response>) {
+		const keys = await vapidKeys();
+		vi.stubGlobal('fetch', (_url: string, init: RequestInit) => answer(init));
+		const env: Env = {VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey};
+		return webPushSender(env)(await subscription(), '{}', {ttl: 60});
+	}
+	const busy = (retryAfter?: string) => () =>
+		Promise.resolve(new Response('busy', {status: 429, headers: retryAfter ? {'Retry-After': retryAfter} : {}}));
+
+	it('reads how long to wait, in seconds or as a date, and nothing from nonsense', async () => {
+		expect(await answered(busy('120'))).toEqual({ok: false, status: 429, body: 'busy', retryAfterSeconds: 120});
+		vi.useFakeTimers({toFake: ['Date'], now: new Date('2026-12-28T12:00:00Z')});
+		expect(await answered(busy('Mon, 28 Dec 2026 12:01:30 GMT'))).toMatchObject({retryAfterSeconds: 90});
+		expect(await answered(busy('Mon, 28 Dec 2026 11:00:00 GMT'))).toMatchObject({retryAfterSeconds: 0});
+		for (const nothing of [undefined, 'soon', '9'.repeat(30)]) {
+			expect((await answered(busy(nothing))).retryAfterSeconds).toBeUndefined();
+		}
+	});
+
+	it('gives up on a send after 5 seconds, as one that could not be reached', async () => {
+		const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+			expect(ms).toBe(5000);
+			return AbortSignal.abort(new DOMException('timed out', 'TimeoutError'));
+		});
+		const hanging = (init: RequestInit) =>
+			new Promise<Response>((_, reject) => (init.signal!.aborted ? reject(init.signal!.reason) : undefined));
+		expect(await answered(hanging)).toEqual({ok: false, status: 0, body: 'timed out'});
+		timeout.mockRestore();
+	});
+});

@@ -1,4 +1,5 @@
 import {encryptNotification, vapidHeaders} from '@block65/webcrypto-web-push';
+import {SEND_TIMEOUT_MS} from './limits.js';
 import {PushSubscription, Urgency, VapidKeys} from './types.js';
 
 /**
@@ -38,5 +39,7 @@ export async function sendNotification(
 			'Content-Type': 'application/octet-stream',
 		},
 		body,
+		// covers the reading of the answer too
+		signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
 	});
 }

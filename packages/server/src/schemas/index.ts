@@ -252,6 +252,7 @@ export const PushResultSchema = schemaFor<PushResult>()(
 		alreadyDelivered: z.number(),
 		inFlight: z.number(),
 		failed: z.number(),
+		refused: z.number(),
 		removed: z.number(),
 		skipped: z.number(),
 	}),

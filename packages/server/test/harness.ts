@@ -62,34 +62,38 @@ export type RecordedPush = {
 	ttl: number;
 };
 
+/** what a push service answers a send: a status, with how long it asks to wait */
+type Answer = number | {status: number; retryAfterSeconds?: number};
+
 /** A push sender that records each send and answers what the test scripted per endpoint. */
 export function recordingSender() {
 	const sent: RecordedPush[] = [];
-	const scripted = new Map<string, number[]>();
+	const scripted = new Map<string, Answer[]>();
 	const held = new Map<string, Promise<void>>();
 	async function send(
 		subscription: {endpoint: string},
 		payload: string,
 		options: {topic?: string; urgency?: string; ttl: number},
-	): Promise<{ok: boolean; status: number; body?: string}> {
+	): Promise<{ok: boolean; status: number; body?: string; retryAfterSeconds?: number}> {
 		const hold = held.get(subscription.endpoint);
 		if (hold) {
 			held.delete(subscription.endpoint);
 			await hold;
 		}
 		const queue = scripted.get(subscription.endpoint);
-		const status = queue && queue.length > 0 ? queue.shift()! : 201;
+		const answer = queue && queue.length > 0 ? queue.shift()! : 201;
+		const {status, retryAfterSeconds} = typeof answer === 'number' ? {status: answer} : answer;
 		if (status >= 200 && status < 300) {
 			const {topic, urgency, ttl} = options;
 			sent.push({endpoint: subscription.endpoint, payload, topic, urgency, ttl});
 		}
-		return {ok: status >= 200 && status < 300, status};
+		return {ok: status >= 200 && status < 300, status, retryAfterSeconds};
 	}
 	return {
 		send,
 		sent,
 		/** The next sends to this endpoint answer these statuses, in order, then 201. */
-		answer(endpoint: string, ...statuses: number[]) {
+		answer(endpoint: string, ...statuses: Answer[]) {
 			scripted.set(endpoint, [...(scripted.get(endpoint) ?? []), ...statuses]);
 		},
 		/** The next send to this endpoint waits until the returned function is called. */

@@ -14,6 +14,12 @@ export const ENCRYPTION_OVERHEAD_BYTES = 86 + 1 + 16;
 /** The largest message `/push` takes: its JSON in UTF-8, in bytes. */
 export const MAX_MESSAGE_BYTES = MAX_ENCRYPTED_BYTES - ENCRYPTION_OVERHEAD_BYTES;
 
+/**
+ * How long one send may take: about 0.2 seconds is usual. Below the 10 seconds the trigger
+ * service gives /push, so a push service that hangs costs its own device a retry and no other's.
+ */
+export const SEND_TIMEOUT_MS = 5000;
+
 /** How long a push service keeps a message for a device it cannot reach, unless the sender says: one day. */
 export const DEFAULT_TTL_SECONDS = 24 * 60 * 60;
 
