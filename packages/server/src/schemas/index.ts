@@ -23,6 +23,7 @@ import type {
 	SubscriptionRegistration,
 	SubscriptionRemoval,
 } from '../api/types.js';
+import {MAX_TTL_SECONDS} from '../web-push/limits.js';
 import type {Urgency} from '../web-push/types.js';
 
 // The TypeScript types (../api/types.ts, ../types.ts) are the source of truth: every
@@ -62,6 +63,13 @@ export const PublicKeySetSchema = schemaFor<PublicKeySet>()(
 );
 
 export const UrgencySchema = schemaFor<Urgency>()(z.enum(['low', 'normal', 'high']));
+
+/** RFC 8030, section 5.4: a push service must refuse any other (400). Empty is none. */
+export const TopicSchema = z
+	.string()
+	.regex(/^[A-Za-z0-9_-]{0,32}$/, 'a topic has at most 32 characters: letters, digits, - and _');
+
+export const TtlSchema = z.number().int().min(0).max(MAX_TTL_SECONDS);
 
 export const NotificationDirectionSchema = schemaFor<NotificationDirection>()(z.enum(['auto', 'ltr', 'rtl']));
 
@@ -171,8 +179,9 @@ export const PushSchema = schemaFor<Push>()(
 		address: z.string(),
 		domain: z.string(),
 		message: DeclarativePushNotificationSchema,
-		topic: z.string().optional(),
+		topic: TopicSchema.optional(),
 		urgency: UrgencySchema.optional(),
+		ttl: TtlSchema.optional(),
 	}),
 );
 

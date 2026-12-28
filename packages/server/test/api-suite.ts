@@ -531,6 +531,65 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 			});
 		});
 
+		describe('POST /push: how long a message waits, what replaces it, and how large it is', () => {
+			it('waits one day by default, or for the ttl the sender gives, 0 (now or never) included', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				await register(alice);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				await push(body);
+				await push({...body, ttl: 3600});
+				await push({...body, ttl: 0});
+				await push({...body, ttl: 2_419_200});
+				expect(sender.sent.map((sent) => sent.ttl)).toEqual([86_400, 3600, 0, 2_419_200]);
+			});
+
+			it('refuses a ttl that is not whole seconds from 0 to four weeks', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				await register(alice);
+				for (const ttl of [-1, 1.5, 2_419_201, '60', null]) {
+					const response = await push({address: alice.address, domain: DOMAIN_A, message, ttl});
+					expect(response.status, String(ttl)).toBe(400);
+					expect(await response.text()).toContain('invalid json at ttl');
+				}
+				expect(sender.sent).toHaveLength(0);
+			});
+
+			it('refuses a topic every push service would refuse; an empty one is none', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				await register(alice);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				for (const topic of ['x'.repeat(33), 'your turn', 'game:1', 'tour-à-toi']) {
+					const response = await push({...body, topic});
+					expect(response.status, topic).toBe(400);
+					expect(await response.text()).toContain('a topic has at most 32 characters: letters, digits, - and _');
+				}
+				await push({...body, topic: 'Your_turn-'.repeat(3) + '42'});
+				await push({...body, topic: ''});
+				expect(sender.sent.map((sent) => sent.topic)).toEqual(['Your_turn-Your_turn-Your_turn-42', undefined]);
+			});
+
+			it('refuses (413) a message over 2797 bytes of UTF-8, naming both sizes, and claims nothing', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				await register(alice);
+				/** the message, its body filled with two-byte characters to `size` bytes (odd ones with an x) */
+				const ofSize = (size: number) => {
+					const withBody = (body: string) => ({...message, notification: {...message.notification, body}});
+					const left = size - JSON.stringify(withBody('')).length;
+					return withBody('é'.repeat(Math.floor(left / 2)) + 'x'.repeat(left % 2));
+				};
+				const body = {address: alice.address, domain: DOMAIN_A};
+				const large = await push({...body, message: ofSize(2798)}, {idempotencyKey: 'k'});
+				expect(large.status).toBe(413);
+				expect(await large.json()).toEqual({
+					success: false,
+					errors: [{message: 'the message is 2798 bytes of JSON, the maximum is 2797'}],
+				});
+				expect(sender.sent).toHaveLength(0);
+				const fitting = await push({...body, message: ofSize(2797)}, {idempotencyKey: 'k'});
+				expect(await fitting.json()).toMatchObject({success: true, delivered: 1});
+			});
+		});
+
 		describe('POST /push: an Idempotency-Key makes a retry safe', () => {
 			it('a retried push with the same key delivers nothing twice', async () => {
 				const alice = await createIdentity(DOMAIN_A);

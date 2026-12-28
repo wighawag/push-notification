@@ -14,13 +14,20 @@ Set the secrets with `wrangler -e production secret put <NAME>`:
 ## Deploy, and after every upgrade
 
 ```sh
-pnpm init-db             # applies db.sql to the D1 database: every table is CREATE ... IF NOT EXISTS, so it is how a deployed database gains a new one (0.1.0 added Deliveries, 0.5.0 SubscriptionSettings)
+# at the root: the worker bundles the built server
+pnpm install && pnpm build
+# here, only when the schema changed (0.1.0 added Deliveries, 0.5.0 SubscriptionSettings): every table is CREATE ... IF NOT EXISTS
+pnpm wrangler -e production d1 execute push-notification-db --remote --file=node_modules/@push-notification/server/src/schema/sql/db.sql
 pnpm deploy:production
 ```
 
+`pnpm init-db` applies the schema to the local database of `pnpm dev`, not to the deployed one.
+
+To go back, `pnpm wrangler -e production deployments list` names the versions and `pnpm wrangler -e production rollback <version id>` serves an earlier one again, at once. It leaves the database as it is.
+
 ## Tests
 
-The worker has no test of its own: it is a thin host (`src/worker.ts`) over the server package, whose API suite runs on the server package and on the nodejs platform, port-free. `pnpm build` type-checks it.
+The worker is a thin host (`src/worker.ts`) over the server package, whose API suite runs on the server package and on the nodejs platform, port-free. `pnpm build` type-checks it. What differs here is the runtime's cryptography, so `pnpm test` runs the built Web Push sender inside workerd (`test/run.mjs`), without a port.
 
 ## Miniflare on Linux
 

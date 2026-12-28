@@ -26,7 +26,7 @@ async function subscription() {
 function subjectSent(fetchMock: ReturnType<typeof vi.fn>): string {
 	const init = fetchMock.mock.calls[0][1] as RequestInit;
 	const authorization = new Headers(init.headers).get('authorization')!;
-	const jwt = authorization.replace(/^WebPush /, '');
+	const jwt = authorization.replace(/^vapid t=/, '');
 	return JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString()).sub;
 }
 
@@ -45,7 +45,7 @@ describe('webPushSender: the VAPID subject', () => {
 
 	async function send(subject: string | undefined) {
 		const env: Env = {VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: subject};
-		return webPushSender(env)(await subscription(), '{}', {});
+		return webPushSender(env)(await subscription(), '{}', {ttl: 60});
 	}
 
 	it('sends the default contact when the subject is unset or blank', async () => {

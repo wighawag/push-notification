@@ -16,10 +16,14 @@ Mounted under `/api`.
 | `POST /subscriptions` `{address, domain, keySet, ownershipSignature}` | the app, to show where the account is notified | signed as `/register`; answers `{subscriptions: [{id, label, lastSeen, senders}]}`, the last seen first |
 | `GET /registered/:address/:domain/:subscriptionID` | the app, about its own subscription | nothing; answers `{registered}` and, when registered, `{senders, label, lastSeen}` |
 | `GET /accounts/:domain/:subscriptionID` | the app, about its own subscription: which accounts it is registered for | nothing; answers `{accounts}` |
-| `POST /push` `{address, domain, message, topic?, urgency?}` | a service | `Authorization: Bearer <the domain's token>`; an `Idempotency-Key` when it retries |
+| `POST /push` `{address, domain, message, topic?, urgency?, ttl?}` | a service | `Authorization: Bearer <the domain's token>`; an `Idempotency-Key` when it retries |
 | `GET /registered/:address/:domain` | a service | the domain's token; answers `{registered, count}`, of the subscriptions accepting the token's sender |
 
 `/push` answers 200 when every live subscription accepting the token's sender has the push, 502 when a send failed and 409 while another request with the same key is sending, counting `delivered`, `alreadyDelivered`, `inFlight`, `failed`, `removed` and `skipped` (subscriptions not accepting the sender). A retry with the same `Idempotency-Key` reaches only the subscriptions not yet delivered.
+
+A push service keeps a message for a device it cannot reach (a phone off, a browser closed) for `ttl` seconds: one day by default, at most 2419200 (four weeks), 0 for now or never. Messages with the same `topic` replace each other while they wait, so "your turn" sent twice to a phone that is off is one notification when it is back, and two without a topic; a notification `tag` alone replaces the first on screen, once both arrived. A topic has at most 32 characters (letters, digits, `-`, `_`) and belongs to the subscription: on a browser registered for several accounts, one account's message replaces another's of the same topic. A push service may keep less than asked: Apple documents one waiting message per app.
+
+A message has at most 2,797 bytes of JSON in UTF-8, 2,900 once encrypted (`aes128gcm`, RFC 8291): a larger one is refused with 413, sent to no device.
 
 By default one browser may be registered for several accounts of an app, each receiving its own notifications. With `replaceOtherAccounts: true`, `/register` makes the device this account's alone in the app: the same transaction removes the endpoint's registrations for every other account of the app (other apps and other devices untouched), and the answer names them in `replacedAccounts`.
 
@@ -70,13 +74,13 @@ A holder of a domain token can push as often as it likes: callers are trusted se
 ## Platforms
 
 - `platforms/nodejs`: a Node.js process on libSQL (`DB` a libSQL URL, `PORT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `PUSH_TOKENS`, `PUBLIC_ORIGIN`, the `IDENTITY_*` variables; see its `.env.default`; the CLI reads them from the process env, then `.env` and `.env.local` in the working directory with [ldenv](https://github.com/wighawag/ldenv) 0.10, so `LDENV_EXTRA_FILES` and `MODE` apply), and `createNodeServer` for the app in process.
-- `platforms/cf-worker`: a Cloudflare Worker on D1, deployed with wrangler (`pnpm deploy:cf`), not published to npm.
+- `platforms/cf-worker`: a Cloudflare Worker on D1, deployed with wrangler (its README says how, and how to go back), not published to npm.
 
 ## Getting Started
 
 ```bash
 pnpm install
 pnpm build
-pnpm test        # the API suite on the server package and on the nodejs platform, no port
+pnpm test        # the API suite on the server package and on the nodejs platform, the sender in workerd, no port
 pnpm start       # the dev stack in zellij
 ```

@@ -20,7 +20,7 @@
     "format": "prettier --write . && pnpm -r format",
     "format:check": "prettier --check . && pnpm -r format:check",
     "---------------------- TEST ----------------------": "",
-    "test": "pnpm --filter @push-notification/server --filter @push-notification/cli --filter @push-notification/client test run",
+    "test": "pnpm --filter @push-notification/server --filter @push-notification/cli --filter @push-notification/client --filter @push-notification/cf-worker test run",
     "check:packed": "node scripts/check-packed-install.mjs",
     "---------------------- RELEASE ----------------------": "",
     "release:ci": "pnpm format:check && pnpm build && pnpm test && pnpm check:packed && pnpm changeset publish",

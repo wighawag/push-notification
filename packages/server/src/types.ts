@@ -29,7 +29,12 @@ export type PushSendResult = {ok: boolean; status: number; body?: string};
 export type PushSender = (
 	subscription: Subscription,
 	payload: string,
-	options: {topic?: string; urgency?: Urgency},
+	options: {
+		topic?: string;
+		urgency?: Urgency;
+		/** how long the push service keeps the message for a device it cannot reach, in seconds; 0: now or never */
+		ttl: number;
+	},
 ) => Promise<PushSendResult>;
 
 export type ServerOptions = {

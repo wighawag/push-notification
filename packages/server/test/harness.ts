@@ -59,6 +59,7 @@ export type RecordedPush = {
 	payload: string;
 	topic?: string;
 	urgency?: string;
+	ttl: number;
 };
 
 /** A push sender that records each send and answers what the test scripted per endpoint. */
@@ -69,7 +70,7 @@ export function recordingSender() {
 	async function send(
 		subscription: {endpoint: string},
 		payload: string,
-		options: {topic?: string; urgency?: string},
+		options: {topic?: string; urgency?: string; ttl: number},
 	): Promise<{ok: boolean; status: number; body?: string}> {
 		const hold = held.get(subscription.endpoint);
 		if (hold) {
@@ -79,7 +80,8 @@ export function recordingSender() {
 		const queue = scripted.get(subscription.endpoint);
 		const status = queue && queue.length > 0 ? queue.shift()! : 201;
 		if (status >= 200 && status < 300) {
-			sent.push({endpoint: subscription.endpoint, payload, topic: options.topic, urgency: options.urgency});
+			const {topic, urgency, ttl} = options;
+			sent.push({endpoint: subscription.endpoint, payload, topic, urgency, ttl});
 		}
 		return {ok: status >= 200 && status < 300, status};
 	}

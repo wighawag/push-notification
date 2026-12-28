@@ -8,6 +8,7 @@ import {authorizeDomain, bearerToken} from '../auth/tokens.js';
 import {accepts} from '../storage/index.js';
 import {identityConfigKey, identityVerification, type IdentityVerification} from '../auth/identity-chains.js';
 import {validate} from '../validation.js';
+import {DEFAULT_TTL_SECONDS, MAX_MESSAGE_BYTES} from '../web-push/limits.js';
 import {apiRoutes, MAX_SUBSCRIPTIONS_PER_ACCOUNT} from './routes.js';
 import type {
 	ErrorResult,
@@ -33,7 +34,7 @@ const CLAIM_TIMEOUT_MS = 60_000;
 const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
 
-function refuse(c: Context, status: 400 | 401 | 403 | 409 | 503, message: string) {
+function refuse(c: Context, status: 400 | 401 | 403 | 409 | 413 | 503, message: string) {
 	const error: ErrorResult = {success: false, errors: [{message}]};
 	return c.json(error, status);
 }
@@ -304,6 +305,13 @@ export function getAPI(options: ServerOptions) {
 			if (key !== undefined && (key.length === 0 || key.length > MAX_IDEMPOTENCY_KEY_LENGTH)) {
 				return refuse(c, 400, `an Idempotency-Key has 1 to ${MAX_IDEMPOTENCY_KEY_LENGTH} characters`);
 			}
+			// the message as sent, unknown keys included (see PushSchema), not the schema's output
+			const asSent: {message: unknown} = await c.req.json();
+			const payload = JSON.stringify(asSent.message);
+			const size = new TextEncoder().encode(payload).byteLength;
+			if (size > MAX_MESSAGE_BYTES) {
+				return refuse(c, 413, `the message is ${size} bytes of JSON, the maximum is ${MAX_MESSAGE_BYTES}`);
+			}
 
 			const now = Date.now();
 			if (key) {
@@ -319,9 +327,6 @@ export function getAPI(options: ServerOptions) {
 				removed: 0,
 				skipped: 0,
 			};
-			// the message as sent, unknown keys included (see PushSchema), not the schema's output
-			const asSent: {message: unknown} = await c.req.json();
-			const payload = JSON.stringify(asSent.message);
 			const registrations = await storage.getRegistrations(address, domain);
 			for (const {subscription, senders} of registrations) {
 				const subscriptionID = subscription.endpoint;
@@ -346,7 +351,11 @@ export function getAPI(options: ServerOptions) {
 					}
 				}
 
-				const sent = await config.pushSender(subscription, payload, {urgency: push.urgency, topic: push.topic});
+				const sent = await config.pushSender(subscription, payload, {
+					urgency: push.urgency,
+					topic: push.topic || undefined,
+					ttl: push.ttl ?? DEFAULT_TTL_SECONDS,
+				});
 				if (sent.ok) {
 					result.delivered++;
 					if (key) {

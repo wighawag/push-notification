@@ -19,13 +19,15 @@ A Web Push relay keyed by ACCOUNT rather than by device: an app registers a brow
 - **sender**: the calling service a domain token names (`missiv`, `triggers`): a subscription accepts a list of senders (every sender by default), and a push from a sender it does not accept skips it. A token naming no sender reaches every subscription.
 - **idempotency key**: the `Idempotency-Key` header of a push, naming it (a trigger service uses `<chainId>:<blockHash>:<logIndex>:<recipient>`). A delivery is recorded per `(account, domain, key, subscription)`, so a retry reaches only the subscriptions not yet delivered.
 - **delivery**: one push accepted by the push service for one subscription. A delivery is claimed before sending and released on failure; a claim older than a minute is retaken.
+- **ttl**: how long a push service keeps a message for a device it cannot reach, in seconds: one day unless the push says otherwise, 0 for now or never.
+- **topic**: what makes a waiting message replace the one before it, per subscription ("your turn" twice is one). It acts at the push service, before delivery; a notification's `tag` acts on the device's screen, after it.
 - **push sender**: the seam that sends one payload to one subscription: Web Push signed with the VAPID keys in production, a recording sender in tests.
 - **platform**: a runtime host wiring the server to a database (nodejs: libSQL; cf-worker: D1).
 
 ## Behaviour a caller can rely on
 
 - A push service answering 410 or 404 for a subscription removes it, and an expired subscription is removed without sending, so a caller never manages revocation or expiry.
-- The payload is a Declarative Web Push message (`web_push: 8030`), so a service builds it as data, with no client code.
+- The payload is a Declarative Web Push message (`web_push: 8030`), so a service builds it as data, with no client code. It has at most 2,797 bytes of JSON (2,900 encrypted, so a gateway can carry it to Apple's own push service); `/push` refuses a larger one.
 
 ## Conventions
 
