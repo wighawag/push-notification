@@ -32,6 +32,8 @@ export default {
 			same(body.byteLength <= MAX_ENCRYPTED_BYTES, true, 'the body fits');
 			same(request.headers.get('content-encoding'), 'aes128gcm', 'content-encoding');
 			same(request.headers.get('ttl'), '86400', 'ttl');
+			same(request.headers.get('topic'), 'your-turn', 'topic');
+			same(request.headers.get('urgency'), 'high', 'urgency');
 			const vapid = await readVapid(request.headers.get('authorization'));
 			same(vapid.valid, true, 'the VAPID signature');
 			same(vapid.claims.aud, 'https://push.example.net', 'the VAPID audience');

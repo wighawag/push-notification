@@ -61,6 +61,16 @@ describe('webPushSender: the VAPID subject', () => {
 		expect(subjectSent(fetchMock)).toBe('mailto:ops@example.com');
 	});
 
+	it('takes VAPID keys set with a line ending or padding, and sends the public one clean', async () => {
+		for (const extra of ['\n', '\r\n', '=', '=\r\n']) {
+			fetchMock.mockClear();
+			const env: Env = {VAPID_PUBLIC_KEY: keys.publicKey + extra, VAPID_PRIVATE_KEY: keys.privateKey + extra};
+			expect(await webPushSender(env)(await subscription(), '{}', {ttl: 60})).toMatchObject({ok: true});
+			const {headers} = fetchMock.mock.calls[0][1] as RequestInit;
+			expect(new Headers(headers).get('authorization')!.split(', k=')[1]).toBe(keys.publicKey);
+		}
+	});
+
 	it('accepts real-world contacts as they are: plus-addressing, subdomains, a port, a path', async () => {
 		for (const subject of [
 			'mailto:ops@example.com',
