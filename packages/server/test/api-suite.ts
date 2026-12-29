@@ -581,13 +581,14 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				expect(sender.deliveredTo(phone.endpoint)).toBe(6);
 			});
 
-			it('passes on the shortest wait when every failed device was asked to wait, a day at most', async () => {
+			it('passes on the shortest wait when every failed device was asked to wait, from a minute to a day', async () => {
 				const alice = await createIdentity(DOMAIN_A);
 				const phone = await register(alice);
 				const laptop = await register(alice);
 				await register(alice);
 				const cases: [number | undefined, number | undefined, string | null][] = [
-					[120, 30, '30'],
+					[120, 60, '60'],
+					[120, 59, null],
 					[120, undefined, null],
 					[120, 0, null],
 					[1_000_000, 2_000_000, '86400'],

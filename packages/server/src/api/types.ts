@@ -165,7 +165,7 @@ export type Push = {
  * 502 when a send failed (retry with the same key, after `Retry-After` seconds
  * when the answer has it); 409 when another request with the same key is still
  * sending (retry later); 422 when no subscription has it and a retry would not
- * help, each push service having refused it.
+ * help, each push service having refused it for good or forgotten the device.
  */
 export type PushResult = {
 	success: boolean;

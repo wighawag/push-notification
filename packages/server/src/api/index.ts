@@ -40,6 +40,11 @@ const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
  * is answered the same way, by some push services or all.
  */
 const REFUSED_FOR_GOOD = new Set([400, 401, 403, 413]);
+/**
+ * The shortest wait passed on: a sender may wait for just that long in place of its own growing
+ * delays (the trigger service does), and a few seconds each time would use up its attempts sooner.
+ */
+const MIN_RETRY_AFTER_SECONDS = 60;
 /** The longest wait passed on from a push service, whose address is whatever the device registered. */
 const MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60;
 
@@ -407,7 +412,7 @@ export function getAPI(options: ServerOptions) {
 			// the shortest, and only when every one asked: a device that failed for a moment is not made to
 			// wait for another's push service, past the time its message is worth sending
 			const wait = Math.min(...waits, MAX_RETRY_AFTER_SECONDS);
-			if (status === 502 && wait > 0) {
+			if (status === 502 && wait >= MIN_RETRY_AFTER_SECONDS) {
 				c.header('Retry-After', String(wait));
 			}
 			return c.json(result, status);
