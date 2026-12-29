@@ -30,6 +30,7 @@
     "@libsql/client": "^0.15.15",
     "ldenv": "^0.10.1",
     "@push-notification/server": "workspace:*",
+    "named-logs": "^0.3.2",
     "remote-sql-libsql": "^0.0.6"
   },
   "devDependencies": {

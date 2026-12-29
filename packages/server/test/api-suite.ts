@@ -31,6 +31,7 @@ import {
 	testEnv,
 } from './harness.js';
 import type {MakeApp, RecordingSender, ScriptedChain} from './harness.js';
+import {errorLog} from './logs.js';
 import {createVerificationCache} from 'delegated-identity';
 import type {Client} from '@libsql/client';
 
@@ -557,6 +558,25 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				expect(await response.json()).toMatchObject({success: false, delivered: 0, refused: 1, failed: 0});
 				// sent again under the same key (the operator corrected the VAPID keys), it is delivered
 				expect(await (await push(body, {idempotencyKey: 'k'})).json()).toMatchObject({success: true, delivered: 1});
+			});
+
+			it('says loudly, naming the push service and not the endpoint, that it refuses this server', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				const errors = vi.spyOn(errorLog, 'error').mockImplementation(() => {});
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				for (const status of [401, 403, 400]) {
+					sender.answer(phone.endpoint, status);
+					await push(body);
+				}
+				const lines = errors.mock.calls.map(([line]) => String(line));
+				errors.mockRestore();
+				const {host, pathname} = new URL(phone.endpoint);
+				expect(lines).toHaveLength(3);
+				expect(lines[0]).toContain(`${host} REFUSES THIS SERVER (401)`);
+				expect(lines[1]).toContain(`${host} REFUSES THIS SERVER (403)`);
+				expect(lines[2]).toContain(`Could not push to ${host} (400)`);
+				expect(lines.join()).not.toContain(pathname);
 			});
 
 			it('any other failure is worth a retry: 502, and the retry leaves out who has it', async () => {

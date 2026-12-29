@@ -261,6 +261,9 @@ importers:
       ldenv:
         specifier: ^0.10.1
         version: 0.10.1
+      named-logs:
+        specifier: ^0.3.2
+        version: 0.3.2
       remote-sql-libsql:
         specifier: ^0.0.6
         version: 0.0.6(@libsql/core@0.14.0)

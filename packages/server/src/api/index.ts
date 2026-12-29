@@ -76,6 +76,15 @@ async function subscriptionIdOf(endpoint: string): Promise<string> {
 	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** The push service of an endpoint, for the logs: its host only, since the whole endpoint is the device's secret. */
+function pushServiceOf(endpoint: string): string {
+	try {
+		return new URL(endpoint).host;
+	} catch {
+		return 'an endpoint that is no URL';
+	}
+}
+
 /** The app origin a `domain` names: the key subscriptions, tokens and deliveries are stored under. */
 const appOrigin = (domain: string) => fromDomainToOrigin(domain);
 
@@ -388,7 +397,12 @@ export function getAPI(options: ServerOptions) {
 					await storage.removeSubscription(subscriptionID);
 					result.removed++;
 				} else {
-					logger.error(`Could not push (${sent.status}): ${sent.body}`);
+					const service = pushServiceOf(subscriptionID);
+					logger.error(
+						sent.status === 401 || sent.status === 403
+							? `${service} REFUSES THIS SERVER (${sent.status}): ${sent.body}. Most often the VAPID keys, VAPID_SUBJECT or the clock, and then no device there gets any push`
+							: `Could not push to ${service} (${sent.status}): ${sent.body}`,
+					);
 					if (REFUSED_FOR_GOOD.has(sent.status)) {
 						result.refused++;
 						return;
