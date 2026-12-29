@@ -1,5 +1,12 @@
 # @push-notification/cli
 
+## 0.4.5
+
+### Patch Changes
+
+- Updated dependencies [66ff9fb]
+  - @push-notification/server@0.6.0
+
 ## 0.4.4
 
 ### Patch Changes
