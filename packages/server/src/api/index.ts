@@ -44,7 +44,7 @@ const REFUSED_FOR_GOOD = new Set([400, 401, 403, 413]);
  * How long after the app last showed a subscription (it registered, or read its status) a 410 is
  * worth a retry rather than its end: Google's push service was seen answering 410 now and then, for
  * up to 8 seconds, for a new address that works. One that is really gone is removed at the first
- * push after this.
+ * push after this (an app that keeps reading the status of a dead one keeps it until it stops).
  */
 const NEW_SUBSCRIPTION_MS = 60_000;
 /**
