@@ -1520,6 +1520,15 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				);
 			});
 
+			it('a body that is not JSON, not as an error of the server', async () => {
+				for (const path of ['/api/push', '/api/register']) {
+					const headers = {'content-type': 'application/json'};
+					const response = await request(path, {method: 'POST', headers, body: '{not json'});
+					expect(response.status, path).toBe(400);
+					expect(await response.json()).toEqual({success: false, errors: [{message: expect.stringContaining('JSON')}]});
+				}
+			});
+
 			it('POST /push, even without a token', async () => {
 				await expectRefused(
 					await push({address: '0x1', domain: DOMAIN_A, message, urgency: 'urgent'}, {token: null}),

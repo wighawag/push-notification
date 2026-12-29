@@ -9,3 +9,4 @@
 - A send that takes over 5 seconds fails as one that could not be reached (502), and the devices of an account are served side by side, so one push service that hangs no longer holds back the others (on Cloudflare up to six at once). A push service that accepted a message but answered too late gets it again at the retry.
 - A 401 or a 403 is logged as `<push service> REFUSES THIS SERVER (403): <its answer>`, since it is most often this server's VAPID keys, subject or clock, and then concerns every device there. The other failures name the push service too, never the endpoint.
 - A malformed `PUSH_TOKENS` entry is named by its position. The answer (500) quoted part of it, which could be a token set in place of its hash.
+- A body that is not JSON is answered 400, as documented. It was 500, which a sender retries.

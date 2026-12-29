@@ -73,6 +73,7 @@ export function createServer(options: ServerOptions) {
 				if (err.res) {
 					return err.getResponse();
 				}
+				return c.json({success: false, errors: [{message: err.message}]}, err.status);
 			}
 
 			return c.json(
