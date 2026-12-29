@@ -37,9 +37,11 @@ const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
  * What a push service answers to a push it will never take: malformed, not signed by the key the
  * subscription was made with, too large. Any other failure is worth a retry (406 included,
  * Microsoft's "too many"). The subscription stays: a mistake in this server's own VAPID settings
- * is answered the same way, for every device.
+ * is answered the same way, by some push services or all.
  */
 const REFUSED_FOR_GOOD = new Set([400, 401, 403, 413]);
+/** The longest wait passed on from a push service, whose address is whatever the device registered. */
+const MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60;
 
 function refuse(c: Context, status: 400 | 401 | 403 | 409 | 413 | 503, message: string) {
 	const error: ErrorResult = {success: false, errors: [{message}]};
@@ -336,7 +338,8 @@ export function getAPI(options: ServerOptions) {
 				skipped: 0,
 			};
 			const registrations = await storage.getRegistrations(address, domain);
-			let retryAfter: number | undefined;
+			/** what each failed device's push service asked to wait, 0 for nothing */
+			const waits: number[] = [];
 			const deliver = async ({subscription, senders}: Registration) => {
 				const subscriptionID = subscription.endpoint;
 				if (isExpired(subscription, now)) {
@@ -386,12 +389,10 @@ export function getAPI(options: ServerOptions) {
 						return;
 					}
 					result.failed++;
-					if (sent.retryAfterSeconds !== undefined) {
-						retryAfter = Math.max(retryAfter ?? 0, sent.retryAfterSeconds);
-					}
+					waits.push(sent.retryAfterSeconds ?? 0);
 				}
 			};
-			// side by side, so a slow push service delays no other device; each is waited for even when one
+			// side by side, so a slow push service does not hold back the other devices; each is waited for even when one
 			// throws, since a Worker drops what is still running once it has answered
 			const outcomes = await Promise.allSettled(registrations.map(deliver));
 			for (const outcome of outcomes) {
@@ -403,8 +404,11 @@ export function getAPI(options: ServerOptions) {
 			const reached = result.delivered + result.alreadyDelivered > 0;
 			const status = result.failed > 0 ? 502 : result.inFlight > 0 ? 409 : result.refused > 0 && !reached ? 422 : 200;
 			result.success = status === 200;
-			if (status === 502 && retryAfter !== undefined) {
-				c.header('Retry-After', String(retryAfter));
+			// the shortest, and only when every one asked: a device that failed for a moment is not made to
+			// wait for another's push service, past the time its message is worth sending
+			const wait = Math.min(...waits, MAX_RETRY_AFTER_SECONDS);
+			if (status === 502 && wait > 0) {
+				c.header('Retry-After', String(wait));
 			}
 			return c.json(result, status);
 		});

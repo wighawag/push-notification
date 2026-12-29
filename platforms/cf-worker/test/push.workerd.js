@@ -45,6 +45,7 @@ export default {
 		const started = Date.now();
 		const hung = await send(phone.subscription, '{}', {ttl: 0});
 		same(hung.ok || hung.status, 0, 'the answer of a push service that hangs');
-		same(Date.now() - started < 10_000, true, 'given up in time');
+		const took = Date.now() - started;
+		same(took > 4000 && took < 10_000, true, `given up after 5 seconds (${took} ms)`);
 	},
 };

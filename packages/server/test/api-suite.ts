@@ -581,14 +581,42 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				expect(sender.deliveredTo(phone.endpoint)).toBe(6);
 			});
 
-			it('passes on the longest wait a push service asked for', async () => {
+			it('passes on the shortest wait when every failed device was asked to wait, a day at most', async () => {
 				const alice = await createIdentity(DOMAIN_A);
-				for (const answer of [503, {status: 429, retryAfterSeconds: 120}, {status: 503, retryAfterSeconds: 30}]) {
-					sender.answer((await register(alice)).endpoint, answer);
+				const phone = await register(alice);
+				const laptop = await register(alice);
+				await register(alice);
+				const cases: [number | undefined, number | undefined, string | null][] = [
+					[120, 30, '30'],
+					[120, undefined, null],
+					[120, 0, null],
+					[1_000_000, 2_000_000, '86400'],
+				];
+				for (const [first, second, expected] of cases) {
+					sender.answer(phone.endpoint, {status: 429, retryAfterSeconds: first});
+					sender.answer(laptop.endpoint, {status: 503, retryAfterSeconds: second});
+					const response = await push({address: alice.address, domain: DOMAIN_A, message});
+					expect(response.status).toBe(502);
+					expect(response.headers.get('retry-after'), `${first} and ${second}`).toBe(expected);
 				}
-				const response = await push({address: alice.address, domain: DOMAIN_A, message});
-				expect(response.status).toBe(502);
-				expect(response.headers.get('retry-after')).toBe('120');
+			});
+
+			it('when one send throws, answers only once the others are done', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const broken = await register(alice);
+				const slow = await register(alice);
+				sender.throwAt(broken.endpoint);
+				const release = sender.hold(slow.endpoint);
+				let answered = false;
+				const pushed = push({address: alice.address, domain: DOMAIN_A, message}).then((response) => {
+					answered = true;
+					return response;
+				});
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				expect(answered).toBe(false);
+				release();
+				expect((await pushed).status).toBe(500);
+				expect(sender.deliveredTo(slow.endpoint)).toBe(1);
 			});
 
 			it('a push service that does not answer holds back no other device', async () => {

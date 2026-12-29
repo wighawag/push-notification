@@ -16,7 +16,9 @@ export const MAX_MESSAGE_BYTES = MAX_ENCRYPTED_BYTES - ENCRYPTION_OVERHEAD_BYTES
 
 /**
  * How long one send may take: about 0.2 seconds is usual. Below the 10 seconds the trigger
- * service gives /push, so a push service that hangs costs its own device a retry and no other's.
+ * service gives /push, so the caller gets its answer even when a push service hangs.
+ * On Cloudflare the wait for one of a request's 6 connections counts too: a device behind six
+ * that hang fails with them, and is retried.
  */
 export const SEND_TIMEOUT_MS = 5000;
 

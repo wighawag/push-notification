@@ -70,11 +70,15 @@ export function recordingSender() {
 	const sent: RecordedPush[] = [];
 	const scripted = new Map<string, Answer[]>();
 	const held = new Map<string, Promise<void>>();
+	const throwing = new Set<string>();
 	async function send(
 		subscription: {endpoint: string},
 		payload: string,
 		options: {topic?: string; urgency?: string; ttl: number},
 	): Promise<{ok: boolean; status: number; body?: string; retryAfterSeconds?: number}> {
+		if (throwing.delete(subscription.endpoint)) {
+			throw new Error('the sender threw');
+		}
 		const hold = held.get(subscription.endpoint);
 		if (hold) {
 			held.delete(subscription.endpoint);
@@ -95,6 +99,10 @@ export function recordingSender() {
 		/** The next sends to this endpoint answer these statuses, in order, then 201. */
 		answer(endpoint: string, ...statuses: Answer[]) {
 			scripted.set(endpoint, [...(scripted.get(endpoint) ?? []), ...statuses]);
+		},
+		/** The next send to this endpoint throws. */
+		throwAt(endpoint: string) {
+			throwing.add(endpoint);
 		},
 		/** The next send to this endpoint waits until the returned function is called. */
 		hold(endpoint: string): () => void {
