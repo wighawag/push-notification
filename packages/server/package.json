@@ -31,7 +31,7 @@
     "src"
   ],
   "dependencies": {
-    "@block65/webcrypto-web-push": "^1.0.2",
+    "@block65/webcrypto-web-push": "^2.0.0",
     "@hono/standard-validator": "^0.4.1",
     "@hono/swagger-ui": "^0.5.0",
     "@standard-schema/spec": "^1.0.0",
@@ -40,7 +40,6 @@
     "hono-openapi": "^1.5.0",
     "named-logs": "^0.3.2",
     "remote-sql": "^0.0.6",
-    "webpush-webcrypto": "^1.0.3",
     "zod": "^4.4.3",
     "zod-schema-for": "^0.1.1"
   },

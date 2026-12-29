@@ -81,9 +81,10 @@ describe('the OpenAPI document, generated from the schemas that validate the API
 			'message',
 			'topic',
 			'urgency',
+			'ttl',
 		]);
 		expect(parameters(op, 'header')).toEqual(['Authorization', 'Idempotency-Key']);
-		expect(Object.keys(op.responses).sort()).toEqual(['200', '400', '401', '403', '409', '502']);
+		expect(Object.keys(op.responses).sort()).toEqual(['200', '400', '401', '403', '409', '413', '502']);
 		for (const status of [200, 409, 502]) {
 			expect(responseKeys(op, status)).toEqual(expect.arrayContaining(['alreadyDelivered', 'skipped']));
 		}

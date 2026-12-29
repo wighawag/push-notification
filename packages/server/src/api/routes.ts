@@ -16,6 +16,7 @@ import {
 	SubscriptionRegistrationSchema,
 	SubscriptionRemovalSchema,
 } from '../schemas/index.js';
+import {DEFAULT_TTL_SECONDS, MAX_MESSAGE_BYTES, MAX_TTL_SECONDS} from '../web-push/limits.js';
 
 /** How many subscriptions an account may have in an app: a new one beyond is refused until one is removed. */
 export const MAX_SUBSCRIPTIONS_PER_ACCOUNT = 20;
@@ -121,10 +122,12 @@ export const apiRoutes = {
 		method: 'post',
 		path: '/push',
 		description:
-			"Sends the notification to the account's live subscriptions in the app that accept the token's sender (every one for a token naming none), for the domain's service (its token).",
+			"Sends the notification to the account's live subscriptions in the app that accept the token's sender (every one for a token naming none), for the domain's service (its token). " +
+			`The push services keep it for a device they cannot reach for \`ttl\` seconds (default ${DEFAULT_TTL_SECONDS}, one day; at most ${MAX_TTL_SECONDS}, four weeks; 0, now or never), only the last of those with the same \`topic\`. ` +
+			`The message is at most ${MAX_MESSAGE_BYTES} bytes of JSON.`,
 		json: PushSchema,
 		response: PushResultSchema,
-		refusals: [400, 401, 403],
+		refusals: [400, 401, 403, 413],
 		/** statuses answering `response` too */
 		alsoAnswer: [409, 502],
 		headers: [authorizationHeader, idempotencyKeyHeader],

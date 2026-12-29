@@ -141,9 +141,22 @@ export type DeclarativePushNotification = {
 export type Push = {
 	address: string;
 	domain: string;
+	/** at most 2,797 bytes as JSON in UTF-8 (2,900 once encrypted), refused with 413 beyond */
 	message: DeclarativePushNotification;
+	/**
+	 * Of the messages with the same topic still waiting for a device, only the
+	 * last one is kept: "your turn" twice while a phone is off is one push when
+	 * it is back. 1 to 32 letters, digits, `-` or `_` (RFC 8030); an empty one
+	 * is none.
+	 */
 	topic?: string;
 	urgency?: Urgency;
+	/**
+	 * How long the push services keep the message for a device they cannot
+	 * reach, in whole seconds: one day by default, at most four weeks, 0 for
+	 * now or never.
+	 */
+	ttl?: number;
 };
 
 /**

@@ -23,6 +23,7 @@ import type {
 	SubscriptionRegistration,
 	SubscriptionRemoval,
 } from '../api/types.js';
+import {MAX_TTL_SECONDS} from '../web-push/limits.js';
 import type {Urgency} from '../web-push/types.js';
 
 // The TypeScript types (../api/types.ts, ../types.ts) are the source of truth: every
@@ -31,9 +32,10 @@ import type {Urgency} from '../web-push/types.js';
 //
 // Acceptance is that of the compile-time validators these replace (up to 0.1.0): the same
 // required and optional keys, the same primitive types, `0x${string}` checked for its
-// prefix only. Two differences: unknown keys are stripped (zod's default) where those let
-// them through, see `PushSchema` for the one place that would matter; and a missing
-// `subscription.expirationTime` is read as null, see `SubscriptionSchema`.
+// prefix only. Three differences: unknown keys are stripped (zod's default) where those let
+// them through, see `PushSchema` for the one place that would matter; a missing
+// `subscription.expirationTime` is read as null, see `SubscriptionSchema`; and a topic
+// push services must refuse is refused here, see `TopicSchema`.
 
 export {schemaFor};
 
@@ -62,6 +64,13 @@ export const PublicKeySetSchema = schemaFor<PublicKeySet>()(
 );
 
 export const UrgencySchema = schemaFor<Urgency>()(z.enum(['low', 'normal', 'high']));
+
+/** RFC 8030, section 5.4: a push service must refuse any other (400). Empty is none. */
+export const TopicSchema = z
+	.string()
+	.regex(/^[A-Za-z0-9_-]{0,32}$/, 'a topic has at most 32 characters: letters, digits, - and _');
+
+export const TtlSchema = z.number().int().min(0).max(MAX_TTL_SECONDS);
 
 export const NotificationDirectionSchema = schemaFor<NotificationDirection>()(z.enum(['auto', 'ltr', 'rtl']));
 
@@ -171,8 +180,9 @@ export const PushSchema = schemaFor<Push>()(
 		address: z.string(),
 		domain: z.string(),
 		message: DeclarativePushNotificationSchema,
-		topic: z.string().optional(),
+		topic: TopicSchema.optional(),
 		urgency: UrgencySchema.optional(),
+		ttl: TtlSchema.optional(),
 	}),
 );
 

@@ -26,7 +26,7 @@ async function subscription() {
 function subjectSent(fetchMock: ReturnType<typeof vi.fn>): string {
 	const init = fetchMock.mock.calls[0][1] as RequestInit;
 	const authorization = new Headers(init.headers).get('authorization')!;
-	const jwt = authorization.replace(/^WebPush /, '');
+	const jwt = authorization.replace(/^vapid t=/, '');
 	return JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString()).sub;
 }
 
@@ -45,7 +45,7 @@ describe('webPushSender: the VAPID subject', () => {
 
 	async function send(subject: string | undefined) {
 		const env: Env = {VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: subject};
-		return webPushSender(env)(await subscription(), '{}', {});
+		return webPushSender(env)(await subscription(), '{}', {ttl: 60});
 	}
 
 	it('sends the default contact when the subject is unset or blank', async () => {
@@ -59,6 +59,16 @@ describe('webPushSender: the VAPID subject', () => {
 	it('sends the subject trimmed (a secret set with a trailing newline)', async () => {
 		expect(await send(' mailto:ops@example.com\n')).toMatchObject({ok: true});
 		expect(subjectSent(fetchMock)).toBe('mailto:ops@example.com');
+	});
+
+	it('takes VAPID keys set with a line ending or padding, and sends the public one clean', async () => {
+		for (const extra of ['\n', '\r\n', '=', '=\r\n']) {
+			fetchMock.mockClear();
+			const env: Env = {VAPID_PUBLIC_KEY: keys.publicKey + extra, VAPID_PRIVATE_KEY: keys.privateKey + extra};
+			expect(await webPushSender(env)(await subscription(), '{}', {ttl: 60})).toMatchObject({ok: true});
+			const {headers} = fetchMock.mock.calls[0][1] as RequestInit;
+			expect(new Headers(headers).get('authorization')!.split(', k=')[1]).toBe(keys.publicKey);
+		}
 	});
 
 	it('accepts real-world contacts as they are: plus-addressing, subdomains, a port, a path', async () => {

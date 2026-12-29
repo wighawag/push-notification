@@ -1,6 +1,6 @@
 import {Env} from '../env.js';
 import {PushSender} from '../types.js';
-import {sendNotification} from './via-webcrypto-web-push.js';
+import {sendNotification} from './send.js';
 
 const DEFAULT_SUBJECT = 'mailto:notifications@etherplay.io';
 
@@ -37,10 +37,13 @@ function isHttps(subject: string) {
 	}
 }
 
+/** A VAPID key as RFC 8292 sends it, base64url without padding, whatever its secret was set with (a line ending). */
+const cleanKey = (key: string) => key.trim().replace(/=+$/, '');
+
 /** The production sender: Web Push, signed with the env's VAPID keys. */
 export function webPushSender(env: Env): PushSender {
 	const checked = vapidSubject(env.VAPID_SUBJECT);
-	return async (subscription, payload, {topic, urgency}) => {
+	return async (subscription, payload, {topic, urgency, ttl}) => {
 		if ('error' in checked) {
 			// nothing is sent: a push service would refuse it with no word on why
 			return {ok: false, status: 0, body: checked.error};
@@ -49,11 +52,12 @@ export function webPushSender(env: Env): PushSender {
 			const response = await sendNotification(subscription, payload, {
 				subject: checked.subject,
 				vapidKeys: {
-					privateKey: env.VAPID_PRIVATE_KEY,
-					publicKey: env.VAPID_PUBLIC_KEY,
+					privateKey: cleanKey(env.VAPID_PRIVATE_KEY),
+					publicKey: cleanKey(env.VAPID_PUBLIC_KEY),
 				},
 				urgency,
 				topic,
+				ttl,
 			});
 			return {ok: response.ok, status: response.status, body: response.ok ? undefined : await response.text()};
 		} catch (err) {
