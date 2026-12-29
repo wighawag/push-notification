@@ -63,7 +63,7 @@ export type RecordedPush = {
 };
 
 /** what a push service answers a send: a status, with how long it asks to wait */
-type Answer = number | {status: number; retryAfterSeconds?: number};
+type Answer = number | {status: number; retryAfterSeconds?: number; body?: string};
 
 /** A push sender that records each send and answers what the test scripted per endpoint. */
 export function recordingSender() {
@@ -86,12 +86,12 @@ export function recordingSender() {
 		}
 		const queue = scripted.get(subscription.endpoint);
 		const answer = queue && queue.length > 0 ? queue.shift()! : 201;
-		const {status, retryAfterSeconds} = typeof answer === 'number' ? {status: answer} : answer;
+		const {status, retryAfterSeconds, body} = typeof answer === 'number' ? {status: answer} : answer;
 		if (status >= 200 && status < 300) {
 			const {topic, urgency, ttl} = options;
 			sent.push({endpoint: subscription.endpoint, payload, topic, urgency, ttl});
 		}
-		return {ok: status >= 200 && status < 300, status, retryAfterSeconds};
+		return {ok: status >= 200 && status < 300, status, retryAfterSeconds, body};
 	}
 	return {
 		send,

@@ -63,7 +63,12 @@ export function createServer(options: ServerOptions) {
 		.onError((err, c) => {
 			const config = c.get('config');
 			const env = config?.env || {};
-			logger.error(err);
+			// a caller's mistake (malformed JSON) is not this server's error
+			if (err instanceof HTTPException && err.status < 500) {
+				logger.info(err);
+			} else {
+				logger.error(err);
+			}
 			if (err instanceof HTTPException) {
 				if (err.res) {
 					return err.getResponse();

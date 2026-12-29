@@ -14,7 +14,7 @@ const statusDescriptions = {
 	403: 'the proofs or the token are for another account or domain',
 	409: 'another request with the same Idempotency-Key is still sending: retry later',
 	413: 'the message is larger than a push may be: send a shorter one',
-	422: 'no subscription has the push, and each push service asked refused it for good or no longer knows the device: a retry would not help',
+	422: 'no subscription has the push, a push service refused it for good and nothing is worth a retry',
 	502: 'a send to a push service failed: retry with the same Idempotency-Key, after the Retry-After seconds when given',
 	503: "the app's identity chain could not be read to verify a contract account: retry later",
 } as const;

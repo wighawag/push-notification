@@ -42,9 +42,9 @@ const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
 const REFUSED_FOR_GOOD = new Set([400, 401, 403, 413]);
 /**
  * The shortest wait passed on: a sender may wait for just that long in place of its own growing
- * delays (the trigger service does), and a few seconds each time would use up its attempts sooner.
+ * delays (the trigger service does), and a shorter one each time would use up its attempts sooner.
  */
-const MIN_RETRY_AFTER_SECONDS = 60;
+const MIN_RETRY_AFTER_SECONDS = 30;
 /** The longest wait passed on from a push service, whose address is whatever the device registered. */
 const MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60;
 
@@ -84,6 +84,9 @@ function pushServiceOf(endpoint: string): string {
 		return 'an endpoint that is no URL';
 	}
 }
+
+/** Text from a server anyone may have registered, for one line of the logs. */
+const quoted = (text: string) => JSON.stringify(text.slice(0, 300));
 
 /** The app origin a `domain` names: the key subscriptions, tokens and deliveries are stored under. */
 const appOrigin = (domain: string) => fromDomainToOrigin(domain);
@@ -398,10 +401,11 @@ export function getAPI(options: ServerOptions) {
 					result.removed++;
 				} else {
 					const service = pushServiceOf(subscriptionID);
+					const answer = quoted((sent.body ?? '').replaceAll(subscriptionID, service));
 					logger.error(
 						sent.status === 401 || sent.status === 403
-							? `${service} REFUSES THIS SERVER (${sent.status}): ${sent.body}. Most often the VAPID keys, VAPID_SUBJECT or the clock, and then no device there gets any push`
-							: `Could not push to ${service} (${sent.status}): ${sent.body}`,
+							? `${service} REFUSES THIS SERVER (${sent.status}): ${answer}. Most often the VAPID keys, VAPID_SUBJECT or the clock, and then no device there gets any push`
+							: `Could not push to ${service} (${sent.status}): ${answer}`,
 					);
 					if (REFUSED_FOR_GOOD.has(sent.status)) {
 						result.refused++;

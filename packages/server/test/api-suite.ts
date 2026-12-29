@@ -515,7 +515,8 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				sender.answer(gone.endpoint, 410);
 				sender.answer(missing.endpoint, 404);
 				const response = await push({address: alice.address, domain: DOMAIN_A, message});
-				expect(await response.json()).toMatchObject({removed: 2});
+				expect(response.status).toBe(200);
+				expect(await response.json()).toMatchObject({removed: 2, refused: 0});
 				const again = await push({address: alice.address, domain: DOMAIN_A, message});
 				expect(await again.json()).toMatchObject({delivered: 0, removed: 0});
 				expect(sender.sent).toHaveLength(0);
@@ -566,7 +567,10 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				const errors = vi.spyOn(errorLog, 'error').mockImplementation(() => {});
 				const body = {address: alice.address, domain: DOMAIN_A, message};
 				for (const status of [401, 403, 400]) {
-					sender.answer(phone.endpoint, status);
+					sender.answer(phone.endpoint, {
+						status,
+						body: `no\nfcm.example REFUSES ${phone.endpoint} ${'x'.repeat(1000)}`,
+					});
 					await push(body);
 				}
 				const lines = errors.mock.calls.map(([line]) => String(line));
@@ -577,6 +581,10 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				expect(lines[1]).toContain(`${host} REFUSES THIS SERVER (403)`);
 				expect(lines[2]).toContain(`Could not push to ${host} (400)`);
 				expect(lines.join()).not.toContain(pathname);
+				// its answer, which is anyone's, on one line and cut
+				expect(
+					lines.every((line) => line.includes('no\\nfcm.example') && !line.includes('\n') && line.length < 600),
+				).toBe(true);
 			});
 
 			it('any other failure is worth a retry: 502, and the retry leaves out who has it', async () => {
@@ -601,14 +609,14 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				expect(sender.deliveredTo(phone.endpoint)).toBe(6);
 			});
 
-			it('passes on the shortest wait when every failed device was asked to wait, from a minute to a day', async () => {
+			it('passes on the shortest wait when every failed device was asked to wait, from 30 seconds to a day', async () => {
 				const alice = await createIdentity(DOMAIN_A);
 				const phone = await register(alice);
 				const laptop = await register(alice);
 				await register(alice);
 				const cases: [number | undefined, number | undefined, string | null][] = [
-					[120, 60, '60'],
-					[120, 59, null],
+					[120, 30, '30'],
+					[120, 29, null],
 					[120, undefined, null],
 					[120, 0, null],
 					[1_000_000, 2_000_000, '86400'],

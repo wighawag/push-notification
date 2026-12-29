@@ -1,4 +1,5 @@
 // The default identity chain reader: JSON-RPC over the global `fetch`, stubbed here (no network).
+import {errorLog} from './logs.js'; // before the server
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createServer, type Env} from '../src/index.js';
 import {createContractIdentity, newSubscription, registration} from './protocol.js';
@@ -65,6 +66,23 @@ describe('the JSON-RPC reader of an identity chain (IDENTITY_CHAINS)', () => {
 		const response = await server.request('/api/register', await registration(safe, newSubscription()));
 		expect(response.status).toBe(503);
 		expect(requests.map((r) => r.body.method)).toEqual(['eth_chainId']);
+	});
+
+	it('logs a failing RPC without the password its URL may hold', async () => {
+		const errors = vi.spyOn(errorLog, 'error').mockImplementation(() => {});
+		vi.stubGlobal('fetch', async (url: string) => {
+			throw new TypeError(`Request cannot be constructed from a URL that includes credentials: ${url}`);
+		});
+		const server = await app({IDENTITY_CHAINS: `${DOMAIN_A}=1@https://user:secret@rpc.example/`});
+		const response = await server.request(
+			'/api/register',
+			await registration(createContractIdentity(DOMAIN_A), newSubscription()),
+		);
+		expect(response.status).toBe(503);
+		const lines = errors.mock.calls.join();
+		errors.mockRestore();
+		expect(lines).toContain('https://rpc.example');
+		expect(lines).not.toContain('secret');
 	});
 
 	it('answers 503 when the RPC fails', async () => {
