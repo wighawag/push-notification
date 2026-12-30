@@ -139,6 +139,18 @@ export type EnableOptions = {
 	senders?: string[];
 };
 
+export type RenewOptions = {
+	/**
+	 * What this device accepts for the account, as the app remembers it: used in
+	 * the place of what the server has for the old subscription. The server
+	 * forgets that one once a push to it was answered 404 or 410, and it may be
+	 * out of date when an earlier `renew` got half way. Empty: turned off here, so
+	 * only the old one is unregistered. Without it, the old one's are taken, and a
+	 * device the server has forgotten stays off.
+	 */
+	senders?: string[];
+};
+
 export type PushNotifications = Readable<PushState> & {
 	/**
 	 * Subscribes this browser if needed and registers it for the account (may
@@ -154,6 +166,20 @@ export type PushNotifications = Readable<PushState> & {
 	 * the account is registered here (`on`). An empty list is refused: `disable()` instead.
 	 */
 	setSenders(senders: string[]): Promise<void>;
+	/**
+	 * This device has another subscription now, in the place of the one at
+	 * `oldEndpoint` (a browser's `pushsubscriptionchange`, a packaged app's change
+	 * of address): registers it for the account as the old one was, with its
+	 * senders and label, then unregisters the old one. Resolves whether the
+	 * account is notified here afterwards: false when the old one was not
+	 * registered for it, or when the device has no subscription any more.
+	 *
+	 * Rejects when it could not (offline, no account), and can be called again:
+	 * whoever tells of the change has to keep it until this resolves. It covers
+	 * the account that is signed in; another one notified on this device keeps
+	 * the old subscription until the push service answers that it is gone.
+	 */
+	renew(oldEndpoint: string, options?: RenewOptions): Promise<boolean>;
 	/** The account's subscriptions in the app, the last seen first, this browser's marked `current`. Throws on failure. */
 	list(): Promise<ListedSubscription[]>;
 	/** Removes one of the account's subscriptions (its `id` in `list()`), this browser's included. */
@@ -325,7 +351,7 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 	/** Whether the subscription is registered for the account and, from a server of 0.5.0 on, its senders and label. */
 	async function registrationOf(
 		of: NonNullable<PushAccount>,
-		subscription: PushSubscription,
+		subscription: Pick<PushSubscription, 'endpoint'>,
 	): Promise<{registered: boolean; senders?: string[] | null; label?: string | null}> {
 		const response = await doFetch(
 			`${options.serverEndpoint}/registered/${of.address}/${encodeURIComponent(options.domain)}/${encodeURIComponent(subscription.endpoint)}`,
@@ -482,6 +508,53 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 				}
 				await signedPost('register', of, {subscription: subscription.toJSON(), senders});
 			});
+		},
+		async renew(oldEndpoint: string, renewOptions?: RenewOptions) {
+			const of = account;
+			const on = registration;
+			if (!of || !on || !on.pushManager) {
+				throw new Error('no account or no service worker');
+			}
+			set({busy: true});
+			try {
+				const old = await registrationOf(of, {endpoint: oldEndpoint});
+				const off = renewOptions?.senders ? renewOptions.senders.length === 0 : !old.registered;
+				const subscription = await on.pushManager.getSubscription();
+				const unregisterOld = async () => {
+					if (old.registered && subscription?.endpoint !== oldEndpoint) {
+						await signedPost('unregister', of, {endpoint: oldEndpoint});
+					}
+				};
+				if (off || !subscription) {
+					await unregisterOld();
+					return false;
+				}
+				const senders = renewOptions?.senders ?? old.senders;
+				const register = () =>
+					signedPost('register', of, {
+						subscription: subscription.toJSON(),
+						...(senders ? {senders} : {}),
+						label: (old.label ?? options.label ?? defaultLabel()).slice(0, 64),
+					});
+				try {
+					await register();
+				} catch (error) {
+					// the account has the most it may have, the old one among them
+					if (!old.registered || !/^register failed \(409\)/.test((error as Error).message)) {
+						throw error;
+					}
+					await unregisterOld();
+					await register();
+					return true;
+				}
+				await unregisterOld();
+				return true;
+			} finally {
+				set({busy: false});
+				if (account === of && registration === on) {
+					await check();
+				}
+			}
 		},
 		async list() {
 			const of = account;

@@ -46,6 +46,14 @@ function fakeBrowser(options?: {deny?: boolean; noSubscription?: boolean}) {
 		},
 	};
 	return {
+		/** what the system does: another subscription in the place of this one, or none */
+		change(to: 'another' | 'none' = 'another') {
+			const endpoint = `https://push.invalid/device-${++devices}`;
+			subscription =
+				to === 'none'
+					? null
+					: {endpoint, toJSON: () => ({endpoint, expirationTime: null, keys: {p256dh: 'p256dh', auth: 'auth'}})};
+		},
 		registration: registration as unknown as ServiceWorkerRegistration,
 		permission: () => permission,
 		endpoint: () => subscription?.endpoint,
@@ -356,6 +364,139 @@ describe('createPushNotifications, against the server in process', () => {
 		notifications.acknowledgeError();
 		expect(get(notifications).error).toBeUndefined();
 	});
+	describe('renew: the system gave this device another subscription', () => {
+		async function enabled(senders?: string[]) {
+			const alice = account();
+			const browser = fakeBrowser();
+			let offline = false;
+			const {notifications} = client(writable(alice), browser, {
+				label: 'The app on Android',
+				fetch: ((input: string, init?: RequestInit) =>
+					offline ? Promise.reject(new TypeError('offline')) : app.request(input, init)) as typeof fetch,
+			});
+			await until(notifications, settled);
+			await notifications.enable({senders});
+			await until(notifications, settled);
+			return {alice, browser, notifications, old: browser.endpoint()!, offline: (is: boolean) => (offline = is)};
+		}
+
+		it('registers the new one with the senders and label of the old one, and removes the old one', async () => {
+			const {alice, browser, notifications, old} = await enabled(['missiv']);
+			browser.change();
+			expect(await notifications.renew(old)).toBe(true);
+			expect(await until(notifications, settled)).toMatchObject({status: 'on', busy: false, senders: ['missiv']});
+			expect(await notifications.list()).toMatchObject([
+				{label: 'The app on Android', senders: ['missiv'], current: true},
+			]);
+			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 1});
+			expect(sent).toEqual([browser.endpoint()]);
+			// told again, as after an answer that got lost: nothing more to do
+			expect(await notifications.renew(old)).toBe(false);
+			expect((await until(notifications, settled)).status).toBe('on');
+		});
+
+		it('keeps "every sender"', async () => {
+			const {browser, notifications, old} = await enabled();
+			browser.change();
+			await notifications.renew(old);
+			expect(await until(notifications, settled)).toMatchObject({status: 'on', senders: null});
+		});
+
+		it('rejects offline, and works the next time', async () => {
+			const {browser, notifications, old, offline} = await enabled(['missiv']);
+			browser.change();
+			offline(true);
+			await expect(notifications.renew(old)).rejects.toThrow('offline');
+			expect(get(notifications).busy).toBe(false);
+			offline(false);
+			expect(await notifications.renew(old)).toBe(true);
+			expect(await notifications.list()).toHaveLength(1);
+		});
+
+		it('does not turn on what was off', async () => {
+			const {browser, notifications, old} = await enabled(['missiv']);
+			await notifications.disable();
+			browser.change();
+			expect(await notifications.renew(old)).toBe(false);
+			expect((await until(notifications, settled)).status).toBe('unregistered');
+		});
+
+		it('with the senders the app remembers, also once the server has forgotten the old one', async () => {
+			const {browser, notifications, old} = await enabled(['missiv']);
+			await notifications.disable(); // as the server does at a 410
+			browser.change();
+			expect(await notifications.renew(old, {senders: ['missiv']})).toBe(true);
+			expect(await until(notifications, settled)).toMatchObject({status: 'on', senders: ['missiv']});
+		});
+
+		it('what the app remembers wins: turned off after a renewal that got half way', async () => {
+			const {alice, browser, notifications, old} = await enabled(['missiv']);
+			browser.change();
+			const real = app.request.bind(app);
+			// the new one registered, the old one not removed
+			app.request = ((input: string, init?: RequestInit) =>
+				new URL(input).pathname.endsWith('/unregister')
+					? Promise.resolve(new Response('later', {status: 503}))
+					: real(input, init)) as typeof app.request;
+			await expect(notifications.renew(old, {senders: ['missiv']})).rejects.toThrow('503');
+			app.request = real as typeof app.request;
+			expect(await notifications.list()).toHaveLength(2);
+			await notifications.disable();
+			expect(await notifications.renew(old, {senders: []})).toBe(false);
+			expect(await notifications.list()).toEqual([]);
+			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 0});
+		});
+
+		it('an account with the most subscriptions it may have keeps this device', async () => {
+			const {alice, browser, notifications, old} = await enabled(['missiv']);
+			for (let i = 0; i < 19; i++) {
+				const other = client(writable(alice), fakeBrowser()).notifications;
+				await until(other, settled);
+				await other.enable();
+			}
+			browser.change();
+			expect(await notifications.renew(old)).toBe(true);
+			const listed = await notifications.list();
+			expect(listed).toHaveLength(20);
+			expect(listed.filter((s) => s.current)).toMatchObject([{senders: ['missiv']}]);
+		});
+
+		it('with no subscription left, removes the old one', async () => {
+			const {alice, browser, notifications, old} = await enabled(['missiv']);
+			browser.change('none');
+			expect(await notifications.renew(old)).toBe(false);
+			expect((await until(notifications, settled)).status).toBe('off');
+			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 0});
+		});
+
+		it('leaves another account of this device on the old one', async () => {
+			const alice = account();
+			const bob = account();
+			const current = writable<PushAccount>(alice);
+			const browser = fakeBrowser();
+			const {notifications} = client(current, browser);
+			await until(notifications, settled);
+			await notifications.enable();
+			await until(notifications, settled);
+			current.set(bob);
+			await until(notifications, (s) => settled(s) && s.status !== 'on');
+			await notifications.enable();
+			await until(notifications, settled);
+			const old = browser.endpoint()!;
+			browser.change();
+			await notifications.renew(old);
+			await push(alice.address);
+			await push(bob.address);
+			expect(sent).toEqual([old, browser.endpoint()]);
+		});
+
+		it('rejects without an account', async () => {
+			const {notifications} = client(writable<PushAccount>(undefined), fakeBrowser());
+			await until(notifications, settled);
+			await expect(notifications.renew('https://push.invalid/x')).rejects.toThrow('no account');
+		});
+	});
+
 	describe('per subscription: senders, a label, the list of where the account is notified', () => {
 		it("registers the senders and the label, and the state shows them with this subscription's id", async () => {
 			const alice = account();
