@@ -80,6 +80,14 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 			return subscription;
 		}
 
+		/** Makes the subscription last registered or seen `seconds` ago. */
+		async function lastSeenAgo(subscription: SubscriptionJSON, seconds: number) {
+			await libsql.execute({
+				sql: 'UPDATE Subscriptions SET timestamp = ? WHERE subscriptionID = ?',
+				args: [Math.floor(Date.now() / 1000) - seconds, subscription.endpoint],
+			});
+		}
+
 		function push(
 			body: Record<string, unknown>,
 			options?: {token?: string | null; idempotencyKey?: string},
@@ -512,6 +520,7 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				const alice = await createIdentity(DOMAIN_A);
 				const gone = await register(alice);
 				const missing = await register(alice);
+				await lastSeenAgo(gone, 61);
 				sender.answer(gone.endpoint, 410);
 				sender.answer(missing.endpoint, 404);
 				const response = await push({address: alice.address, domain: DOMAIN_A, message});
@@ -520,6 +529,32 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				const again = await push({address: alice.address, domain: DOMAIN_A, message});
 				expect(await again.json()).toMatchObject({delivered: 0, removed: 0});
 				expect(sender.sent).toHaveLength(0);
+			});
+
+			it('keeps a new subscription at a 410, which may pass, and the retry delivers', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				await lastSeenAgo(phone, 50);
+				sender.answer(phone.endpoint, 410, 410);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				for (let attempt = 0; attempt < 2; attempt++) {
+					const response = await push(body, {idempotencyKey: 'k'});
+					expect(response.status).toBe(502);
+					expect(await response.json()).toMatchObject({failed: 1, removed: 0});
+				}
+				expect(await (await push(body, {idempotencyKey: 'k'})).json()).toMatchObject({success: true, delivered: 1});
+			});
+
+			it('a new subscription that is really gone is removed once the minute is over', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				sender.answer(phone.endpoint, 410, 410);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				expect((await push(body, {idempotencyKey: 'k'})).status).toBe(502);
+				await lastSeenAgo(phone, 61);
+				const retry = await push(body, {idempotencyKey: 'k'});
+				expect(retry.status).toBe(200);
+				expect(await retry.json()).toMatchObject({failed: 0, removed: 1});
 			});
 
 			it('removes an expired subscription without sending to it', async () => {
@@ -903,6 +938,7 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 						label: null,
 					});
 					const gone = await registerWith(alice, {senders: ['triggers']});
+					await lastSeenAgo(gone, 61);
 					sender.answer(gone.endpoint, 410);
 					await push({address: alice.address, domain: DOMAIN_A, message});
 					await register(alice, gone);
@@ -1159,6 +1195,7 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 
 				const expired = await registerWith(alice, chose, newSubscription({expirationTime: Date.now() - 1000}));
 				const gone = await registerWith(alice, chose);
+				await lastSeenAgo(gone, 61);
 				sender.answer(gone.endpoint, 410);
 				await push({address: alice.address, domain: DOMAIN_A, message});
 				expect(sender.deliveredTo(expired.endpoint)).toBe(0);

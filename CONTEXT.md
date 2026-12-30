@@ -26,7 +26,7 @@ A Web Push relay keyed by ACCOUNT rather than by device: an app registers a brow
 
 ## Behaviour a caller can rely on
 
-- A push service answering 410 or 404 for a subscription removes it, and an expired subscription is removed without sending, so a caller never manages revocation or expiry.
+- A push service answering 410 or 404 for a subscription removes it, and an expired subscription is removed without sending, so a caller never manages revocation or expiry. For a subscription registered or seen less than a minute ago, a 410 is a failure to retry instead: Google's push service can answer it for some seconds for a new address that works.
 - The payload is a Declarative Web Push message (`web_push: 8030`), so a service builds it as data, with no client code. It has at most 2,797 bytes of JSON (2,900 encrypted, so a gateway can carry it to Apple's own push service); `/push` refuses a larger one.
 
 ## Conventions

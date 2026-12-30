@@ -179,7 +179,7 @@ export type PushResult = {
 	failed: number;
 	/** subscriptions whose push service refused the push for good (400, 401, 403, 413): they stay registered */
 	refused: number;
-	/** subscriptions removed: expired, or gone at the push service (404, 410) */
+	/** subscriptions removed: expired, or gone at the push service (404, or 410 unless registered or seen less than a minute ago: `failed` then) */
 	removed: number;
 	/** subscriptions that do not accept the token's sender, sent nothing */
 	skipped: number;

@@ -41,6 +41,13 @@ const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
  */
 const REFUSED_FOR_GOOD = new Set([400, 401, 403, 413]);
 /**
+ * How long after the app last showed a subscription (it registered, or read its status) a 410 is
+ * worth a retry rather than its end: Google's push service was seen answering 410 now and then, for
+ * up to 8 seconds, for a new address that works. One that is really gone is removed at the first
+ * push after this (an app that keeps reading the status of a dead one keeps it until it stops).
+ */
+const NEW_SUBSCRIPTION_MS = 60_000;
+/**
  * The shortest wait passed on: a sender may wait for just that long in place of its own growing
  * delays (the trigger service does), and a shorter one each time would use up its attempts sooner.
  */
@@ -357,7 +364,7 @@ export function getAPI(options: ServerOptions) {
 			const registrations = await storage.getRegistrations(address, domain);
 			/** what each failed device's push service asked to wait, 0 for nothing */
 			const waits: number[] = [];
-			const deliver = async ({subscription, senders}: Registration) => {
+			const deliver = async ({subscription, senders, lastSeen}: Registration) => {
 				const subscriptionID = subscription.endpoint;
 				if (isExpired(subscription, now)) {
 					await storage.removeSubscription(subscriptionID);
@@ -395,7 +402,8 @@ export function getAPI(options: ServerOptions) {
 				if (key) {
 					await storage.releaseDelivery(address, domain, key, subscriptionID);
 				}
-				if (sent.status === 410 || sent.status === 404) {
+				const isNew = now - lastSeen < NEW_SUBSCRIPTION_MS;
+				if (sent.status === 404 || (sent.status === 410 && !isNew)) {
 					// the push service no longer knows the subscription
 					await storage.removeSubscription(subscriptionID);
 					result.removed++;
