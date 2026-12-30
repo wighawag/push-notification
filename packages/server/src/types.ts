@@ -23,7 +23,13 @@ export type SubscriptionJSON = {
 };
 
 /** What a push service answered: `ok` for a 2xx, `status` 0 when it could not be reached. */
-export type PushSendResult = {ok: boolean; status: number; body?: string};
+export type PushSendResult = {
+	ok: boolean;
+	status: number;
+	body?: string;
+	/** how long the push service asked to wait before a retry (its Retry-After), in seconds */
+	retryAfterSeconds?: number;
+};
 
 /** Delivers one payload to one subscription (Web Push in production, a recording double in tests). */
 export type PushSender = (

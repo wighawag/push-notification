@@ -160,9 +160,12 @@ export type Push = {
 };
 
 /**
- * POST /push's answer: 200 when every live subscription has the push, 502 when
- * a send failed (retry with the same key), 409 when another request with the
- * same key is still sending (retry later).
+ * POST /push's answer: 200 when every live subscription has the push, or is
+ * one its push service will not take it for (`refused`) beside one that has it;
+ * 502 when a send failed (retry with the same key, after `Retry-After` seconds
+ * when the answer has it); 409 when another request with the same key is still
+ * sending (retry later); 422 when no subscription has it and a retry would not
+ * help, at least one push service having refused it for good.
  */
 export type PushResult = {
 	success: boolean;
@@ -172,8 +175,10 @@ export type PushResult = {
 	alreadyDelivered: number;
 	/** subscriptions another call with the same key is delivering to right now */
 	inFlight: number;
-	/** subscriptions whose send failed */
+	/** subscriptions whose send failed and may work later */
 	failed: number;
+	/** subscriptions whose push service refused the push for good (400, 401, 403, 413): they stay registered */
+	refused: number;
 	/** subscriptions removed: expired, or gone at the push service (404, 410) */
 	removed: number;
 	/** subscriptions that do not accept the token's sender, sent nothing */

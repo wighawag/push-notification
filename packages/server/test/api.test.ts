@@ -1,3 +1,4 @@
+import './logs.js'; // before the server
 import {createServer, type Env} from '../src/index.js';
 import {describeAPI} from './api-suite.js';
 

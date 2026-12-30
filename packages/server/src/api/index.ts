@@ -5,7 +5,7 @@ import {Env} from '../env.js';
 import {logs} from 'named-logs';
 import {fromDomainToOrigin, REQUEST_SIGNATURE_HEADER, verifyRequest} from 'delegated-identity';
 import {authorizeDomain, bearerToken} from '../auth/tokens.js';
-import {accepts} from '../storage/index.js';
+import {accepts, type Registration} from '../storage/index.js';
 import {identityConfigKey, identityVerification, type IdentityVerification} from '../auth/identity-chains.js';
 import {validate} from '../validation.js';
 import {DEFAULT_TTL_SECONDS, MAX_MESSAGE_BYTES} from '../web-push/limits.js';
@@ -33,6 +33,20 @@ const CLAIM_TIMEOUT_MS = 60_000;
 /** How long an Idempotency-Key is remembered: a retry later than this delivers again. */
 const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
+/**
+ * What a push service answers to a push it will never take: malformed, not signed by the key the
+ * subscription was made with, too large. Any other failure is worth a retry (406 included,
+ * Microsoft's "too many"). The subscription stays: a mistake in this server's own VAPID settings
+ * is answered the same way, by some push services or all.
+ */
+const REFUSED_FOR_GOOD = new Set([400, 401, 403, 413]);
+/**
+ * The shortest wait passed on: a sender may wait for just that long in place of its own growing
+ * delays (the trigger service does), and a shorter one each time would use up its attempts sooner.
+ */
+const MIN_RETRY_AFTER_SECONDS = 30;
+/** The longest wait passed on from a push service, whose address is whatever the device registered. */
+const MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60;
 
 function refuse(c: Context, status: 400 | 401 | 403 | 409 | 413 | 503, message: string) {
 	const error: ErrorResult = {success: false, errors: [{message}]};
@@ -61,6 +75,18 @@ async function subscriptionIdOf(endpoint: string): Promise<string> {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
 	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+/** The push service of an endpoint, for the logs: its host only, since the whole endpoint is the device's secret. */
+function pushServiceOf(endpoint: string): string {
+	try {
+		return new URL(endpoint).host;
+	} catch {
+		return 'an endpoint that is no URL';
+	}
+}
+
+/** Text from a server anyone may have registered, for one line of the logs. */
+const quoted = (text: string) => JSON.stringify(text.slice(0, 300));
 
 /** The app origin a `domain` names: the key subscriptions, tokens and deliveries are stored under. */
 const appOrigin = (domain: string) => fromDomainToOrigin(domain);
@@ -324,30 +350,33 @@ export function getAPI(options: ServerOptions) {
 				alreadyDelivered: 0,
 				inFlight: 0,
 				failed: 0,
+				refused: 0,
 				removed: 0,
 				skipped: 0,
 			};
 			const registrations = await storage.getRegistrations(address, domain);
-			for (const {subscription, senders} of registrations) {
+			/** what each failed device's push service asked to wait, 0 for nothing */
+			const waits: number[] = [];
+			const deliver = async ({subscription, senders}: Registration) => {
 				const subscriptionID = subscription.endpoint;
 				if (isExpired(subscription, now)) {
 					await storage.removeSubscription(subscriptionID);
 					result.removed++;
-					continue;
+					return;
 				}
 				if (!accepts(senders, authorized.sender)) {
 					result.skipped++;
-					continue;
+					return;
 				}
 				if (key) {
 					const claim = await storage.claimDelivery(address, domain, key, subscriptionID, now, now - CLAIM_TIMEOUT_MS);
 					if (claim === 'delivered') {
 						result.alreadyDelivered++;
-						continue;
+						return;
 					}
 					if (claim === 'in-flight') {
 						result.inFlight++;
-						continue;
+						return;
 					}
 				}
 
@@ -361,7 +390,7 @@ export function getAPI(options: ServerOptions) {
 					if (key) {
 						await storage.markDelivered(address, domain, key, subscriptionID);
 					}
-					continue;
+					return;
 				}
 				if (key) {
 					await storage.releaseDelivery(address, domain, key, subscriptionID);
@@ -371,13 +400,40 @@ export function getAPI(options: ServerOptions) {
 					await storage.removeSubscription(subscriptionID);
 					result.removed++;
 				} else {
-					logger.error(`Could not push (${sent.status}): ${sent.body}`);
+					const service = pushServiceOf(subscriptionID);
+					const answer = quoted((sent.body ?? '').replaceAll(subscriptionID, service));
+					logger.error(
+						sent.status === 401 || sent.status === 403
+							? `${service} REFUSES THIS SERVER (${sent.status}): ${answer}. Most often the VAPID keys, VAPID_SUBJECT or the clock, and then no device there gets any push`
+							: `Could not push to ${service} (${sent.status}): ${answer}`,
+					);
+					if (REFUSED_FOR_GOOD.has(sent.status)) {
+						result.refused++;
+						return;
+					}
 					result.failed++;
+					waits.push(sent.retryAfterSeconds ?? 0);
+				}
+			};
+			// side by side, so a slow push service does not hold back the other devices; each is waited for even when one
+			// throws, since a Worker drops what is still running once it has answered
+			const outcomes = await Promise.allSettled(registrations.map(deliver));
+			for (const outcome of outcomes) {
+				if (outcome.status === 'rejected') {
+					throw outcome.reason;
 				}
 			}
 
-			result.success = result.failed === 0 && result.inFlight === 0;
-			return c.json(result, result.failed > 0 ? 502 : result.inFlight > 0 ? 409 : 200);
+			const reached = result.delivered + result.alreadyDelivered > 0;
+			const status = result.failed > 0 ? 502 : result.inFlight > 0 ? 409 : result.refused > 0 && !reached ? 422 : 200;
+			result.success = status === 200;
+			// the shortest, and only when every one asked: a device that failed for a moment is not made to
+			// wait for another's push service, past the time its message is worth sending
+			const wait = Math.min(...waits, MAX_RETRY_AFTER_SECONDS);
+			if (status === 502 && wait >= MIN_RETRY_AFTER_SECONDS) {
+				c.header('Retry-After', String(wait));
+			}
+			return c.json(result, status);
 		});
 
 	return app;

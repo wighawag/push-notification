@@ -1,3 +1,4 @@
+import '../../../packages/server/test/logs.js'; // before the server
 import {describeAPI} from '../../../packages/server/test/api-suite.js';
 import {createNodeServer} from '../src/index.js';
 

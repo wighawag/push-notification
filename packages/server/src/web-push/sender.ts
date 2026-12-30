@@ -37,8 +37,16 @@ function isHttps(subject: string) {
 	}
 }
 
+/** A Retry-After header (seconds, or a date) in whole seconds from now, undefined for none or nonsense. */
+function retryAfterOf(response: Response): number | undefined {
+	const value = response.headers.get('retry-after')?.trim();
+	if (!value) return undefined;
+	const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000);
+	return Number.isSafeInteger(seconds) ? Math.max(0, seconds) : undefined;
+}
+
 /** A VAPID key as RFC 8292 sends it, base64url without padding, whatever its secret was set with (a line ending). */
-const cleanKey = (key: string) => key.trim().replace(/=+$/, '');
+const cleanKey = (key: string | undefined) => (key ?? '').trim().replace(/=+$/, '');
 
 /** The production sender: Web Push, signed with the env's VAPID keys. */
 export function webPushSender(env: Env): PushSender {
@@ -59,7 +67,11 @@ export function webPushSender(env: Env): PushSender {
 				topic,
 				ttl,
 			});
-			return {ok: response.ok, status: response.status, body: response.ok ? undefined : await response.text()};
+			if (response.ok) {
+				return {ok: true, status: response.status};
+			}
+			const retryAfterSeconds = retryAfterOf(response);
+			return {ok: false, status: response.status, body: await response.text(), retryAfterSeconds};
 		} catch (err) {
 			return {ok: false, status: 0, body: err instanceof Error ? err.message : String(err)};
 		}

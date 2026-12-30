@@ -31,6 +31,7 @@ import {
 	testEnv,
 } from './harness.js';
 import type {MakeApp, RecordingSender, ScriptedChain} from './harness.js';
+import {errorLog} from './logs.js';
 import {createVerificationCache} from 'delegated-identity';
 import type {Client} from '@libsql/client';
 
@@ -514,7 +515,8 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				sender.answer(gone.endpoint, 410);
 				sender.answer(missing.endpoint, 404);
 				const response = await push({address: alice.address, domain: DOMAIN_A, message});
-				expect(await response.json()).toMatchObject({removed: 2});
+				expect(response.status).toBe(200);
+				expect(await response.json()).toMatchObject({removed: 2, refused: 0});
 				const again = await push({address: alice.address, domain: DOMAIN_A, message});
 				expect(await again.json()).toMatchObject({delivered: 0, removed: 0});
 				expect(sender.sent).toHaveLength(0);
@@ -528,6 +530,133 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 				expect(await response.json()).toMatchObject({delivered: 1, removed: 1});
 				expect(sender.deliveredTo(expired.endpoint)).toBe(0);
 				expect(sender.deliveredTo(live.endpoint)).toBe(1);
+			});
+		});
+
+		describe('POST /push: a device its push service refuses, one asking to wait, one that hangs', () => {
+			it('a device refused for good does not fail the push that reached another, and stays registered', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				const laptop = await register(alice);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				for (const status of [400, 401, 403, 413]) {
+					sender.answer(laptop.endpoint, status);
+					const response = await push(body, {idempotencyKey: `k${status}`});
+					expect(response.status, String(status)).toBe(200);
+					expect(await response.json()).toMatchObject({success: true, delivered: 1, refused: 1, failed: 0, removed: 0});
+				}
+				expect(sender.deliveredTo(phone.endpoint)).toBe(4);
+				expect(await (await push(body)).json()).toMatchObject({delivered: 2, refused: 0});
+			});
+
+			it('answers 422 when no device has it and every one refused, so the sender records it and does not retry', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				sender.answer(phone.endpoint, 403);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				const response = await push(body, {idempotencyKey: 'k'});
+				expect(response.status).toBe(422);
+				expect(await response.json()).toMatchObject({success: false, delivered: 0, refused: 1, failed: 0});
+				// sent again under the same key (the operator corrected the VAPID keys), it is delivered
+				expect(await (await push(body, {idempotencyKey: 'k'})).json()).toMatchObject({success: true, delivered: 1});
+			});
+
+			it('says loudly, naming the push service and not the endpoint, that it refuses this server', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				const errors = vi.spyOn(errorLog, 'error').mockImplementation(() => {});
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				for (const status of [401, 403, 400]) {
+					sender.answer(phone.endpoint, {
+						status,
+						body: `no\nfcm.example REFUSES ${phone.endpoint} ${'x'.repeat(1000)}`,
+					});
+					await push(body);
+				}
+				const lines = errors.mock.calls.map(([line]) => String(line));
+				errors.mockRestore();
+				const {host, pathname} = new URL(phone.endpoint);
+				expect(lines).toHaveLength(3);
+				expect(lines[0]).toContain(`${host} REFUSES THIS SERVER (401)`);
+				expect(lines[1]).toContain(`${host} REFUSES THIS SERVER (403)`);
+				expect(lines[2]).toContain(`Could not push to ${host} (400)`);
+				expect(lines.join()).not.toContain(pathname);
+				// its answer, which is anyone's, on one line and cut
+				expect(
+					lines.every((line) => line.includes('no\\nfcm.example') && !line.includes('\n') && line.length < 600),
+				).toBe(true);
+			});
+
+			it('any other failure is worth a retry: 502, and the retry leaves out who has it', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				const laptop = await register(alice);
+				const tablet = await register(alice);
+				const body = {address: alice.address, domain: DOMAIN_A, message};
+				for (const status of [0, 406, 408, 429, 500, 503]) {
+					sender.answer(laptop.endpoint, status);
+					sender.answer(tablet.endpoint, 403);
+					const response = await push(body, {idempotencyKey: `k${status}`});
+					expect(response.status, String(status)).toBe(502);
+					expect(response.headers.has('retry-after')).toBe(false);
+					expect(await response.json()).toMatchObject({success: false, delivered: 1, failed: 1, refused: 1});
+				}
+				expect(await (await push(body, {idempotencyKey: 'k503'})).json()).toMatchObject({
+					success: true,
+					delivered: 2,
+					alreadyDelivered: 1,
+				});
+				expect(sender.deliveredTo(phone.endpoint)).toBe(6);
+			});
+
+			it('passes on the shortest wait when every failed device was asked to wait, from 30 seconds to a day', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const phone = await register(alice);
+				const laptop = await register(alice);
+				await register(alice);
+				const cases: [number | undefined, number | undefined, string | null][] = [
+					[120, 30, '30'],
+					[120, 29, null],
+					[120, undefined, null],
+					[120, 0, null],
+					[1_000_000, 2_000_000, '86400'],
+				];
+				for (const [first, second, expected] of cases) {
+					sender.answer(phone.endpoint, {status: 429, retryAfterSeconds: first});
+					sender.answer(laptop.endpoint, {status: 503, retryAfterSeconds: second});
+					const response = await push({address: alice.address, domain: DOMAIN_A, message});
+					expect(response.status).toBe(502);
+					expect(response.headers.get('retry-after'), `${first} and ${second}`).toBe(expected);
+				}
+			});
+
+			it('when one send throws, answers only once the others are done', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const broken = await register(alice);
+				const slow = await register(alice);
+				sender.throwAt(broken.endpoint);
+				const release = sender.hold(slow.endpoint);
+				let answered = false;
+				const pushed = push({address: alice.address, domain: DOMAIN_A, message}).then((response) => {
+					answered = true;
+					return response;
+				});
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				expect(answered).toBe(false);
+				release();
+				expect((await pushed).status).toBe(500);
+				expect(sender.deliveredTo(slow.endpoint)).toBe(1);
+			});
+
+			it('a push service that does not answer holds back no other device', async () => {
+				const alice = await createIdentity(DOMAIN_A);
+				const devices = [await register(alice), await register(alice), await register(alice)];
+				const releases = devices.slice(0, 2).map((device) => sender.hold(device.endpoint));
+				const pushed = push({address: alice.address, domain: DOMAIN_A, message});
+				await vi.waitFor(() => expect(sender.deliveredTo(devices[2].endpoint)).toBe(1));
+				expect(sender.sent).toHaveLength(1);
+				releases.forEach((release) => release());
+				expect(await (await pushed).json()).toMatchObject({success: true, delivered: 3});
 			});
 		});
 
@@ -1389,6 +1518,15 @@ export function describeAPI(platform: string, makeApp: MakeApp) {
 					'keySet.signing.publicKey',
 					'keySet.encryption',
 				);
+			});
+
+			it('a body that is not JSON, not as an error of the server', async () => {
+				for (const path of ['/api/push', '/api/register']) {
+					const headers = {'content-type': 'application/json'};
+					const response = await request(path, {method: 'POST', headers, body: '{not json'});
+					expect(response.status, path).toBe(400);
+					expect(await response.json()).toEqual({success: false, errors: [{message: expect.stringContaining('JSON')}]});
+				}
 			});
 
 			it('POST /push, even without a token', async () => {

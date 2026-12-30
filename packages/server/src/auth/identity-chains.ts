@@ -68,7 +68,11 @@ export const jsonRpcReader: ChainReaderFactory = (chain) =>
 	jsonRpcChainReader({
 		url: chain.url,
 		chainId: chain.chainId,
-		onError: (error) => logger.error(`identity chain of ${chain.appOrigin}: ${error.message}`),
+		// fetch names the whole URL when it holds a user and a password
+		onError: (error) =>
+			logger.error(
+				`identity chain of ${chain.appOrigin}: ${error.message.replaceAll(chain.url, new URL(chain.url).origin)}`,
+			),
 	});
 
 /**

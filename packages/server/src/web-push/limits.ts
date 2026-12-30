@@ -14,6 +14,14 @@ export const ENCRYPTION_OVERHEAD_BYTES = 86 + 1 + 16;
 /** The largest message `/push` takes: its JSON in UTF-8, in bytes. */
 export const MAX_MESSAGE_BYTES = MAX_ENCRYPTED_BYTES - ENCRYPTION_OVERHEAD_BYTES;
 
+/**
+ * How long one send may take: about 0.2 seconds is usual. Below the 10 seconds the trigger
+ * service gives /push, so the caller gets its answer even when a push service hangs.
+ * On Cloudflare the wait for one of a request's 6 connections counts too: a device behind six
+ * that hang fails with them, and is retried.
+ */
+export const SEND_TIMEOUT_MS = 5000;
+
 /** How long a push service keeps a message for a device it cannot reach, unless the sender says: one day. */
 export const DEFAULT_TTL_SECONDS = 24 * 60 * 60;
 

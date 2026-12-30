@@ -21,6 +21,8 @@ describe('PUSH_TOKENS: a token per domain, naming its sender or not', () => {
 		expect(() => parseTokens(`Missiv@game.example:${hash}`)).toThrow('"Missiv"');
 		expect(() => parseTokens(`2fa@game.example:${hash}`)).toThrow('"2fa"');
 		expect(() => parseTokens(`missiv@:${hash}`)).toThrow('PUSH_TOKENS');
+		// a token set in place of its hash is not repeated
+		expect(() => parseTokens(`game.example:${hash}, the-token-itself`)).toThrow(/entry 2 is not$/);
 	});
 
 	it("answers the token's sender for its domain, and no sender for a token naming none", async () => {

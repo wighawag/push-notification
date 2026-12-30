@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './logs.js'; // before the server
 import {parseArgs} from 'node:util';
 import {serve} from '@hono/node-server';
 import type {Env} from '@push-notification/server';

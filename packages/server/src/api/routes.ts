@@ -129,7 +129,7 @@ export const apiRoutes = {
 		response: PushResultSchema,
 		refusals: [400, 401, 403, 413],
 		/** statuses answering `response` too */
-		alsoAnswer: [409, 502],
+		alsoAnswer: [409, 422, 502],
 		headers: [authorizationHeader, idempotencyKeyHeader],
 	},
 } as const;

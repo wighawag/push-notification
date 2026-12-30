@@ -33,7 +33,7 @@ export function parseTokens(config: string | undefined): TokenEntry[] {
 	return config
 		.split(/[\s,]+/)
 		.filter((entry) => entry.length > 0)
-		.map((entry) => {
+		.map((entry, index) => {
 			// a domain may carry a port (localhost:5173), the hash never has a colon
 			const separator = entry.lastIndexOf(':');
 			const named = entry.slice(0, separator);
@@ -43,7 +43,8 @@ export function parseTokens(config: string | undefined): TokenEntry[] {
 			const sender = at >= 0 ? named.slice(0, at) : undefined;
 			const domain = at >= 0 ? named.slice(at + 1) : named;
 			if (separator <= 0 || !/^[0-9a-f]{64}$/.test(hash) || domain.length === 0) {
-				throw new Error(`PUSH_TOKENS: expected [<sender>@]<domain>:<sha256 hex>, got an entry for "${named || entry}"`);
+				// by its position, never quoted: it may be a token set in place of its hash, and the answer (500) is public
+				throw new Error(`PUSH_TOKENS: expected [<sender>@]<domain>:<sha256 hex>, entry ${index + 1} is not`);
 			}
 			if (sender !== undefined && !SENDER_NAME.test(sender)) {
 				throw new Error(

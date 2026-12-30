@@ -38,5 +38,14 @@ export default {
 			same(vapid.valid, true, 'the VAPID signature');
 			same(vapid.claims.aud, 'https://push.example.net', 'the VAPID audience');
 		}
+
+		// a push service that never answers: the runtime's own timeout ends the send
+		globalThis.fetch = (url, init) =>
+			new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+		const started = Date.now();
+		const hung = await send(phone.subscription, '{}', {ttl: 0});
+		same(hung.ok || hung.status, 0, 'the answer of a push service that hangs');
+		const took = Date.now() - started;
+		same(took > 4000 && took < 10_000, true, `given up after 5 seconds (${took} ms)`);
 	},
 };
