@@ -391,7 +391,7 @@ describe('createPushNotifications, against the server in process', () => {
 			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 1});
 			expect(sent).toEqual([browser.endpoint()]);
 			// told again, as after an answer that got lost: nothing more to do
-			expect(await notifications.renew(old)).toBe(false);
+			expect(await notifications.renew(old)).toBe(true);
 			expect((await until(notifications, settled)).status).toBe('on');
 		});
 

@@ -171,8 +171,9 @@ export type PushNotifications = Readable<PushState> & {
 	 * `oldEndpoint` (a browser's `pushsubscriptionchange`, a packaged app's change
 	 * of address): registers it for the account as the old one was, with its
 	 * senders and label, then unregisters the old one. Resolves whether the
-	 * account is notified here afterwards: false when the old one was not
-	 * registered for it, or when the device has no subscription any more.
+	 * account is notified here afterwards: false when it was turned off, when the
+	 * server had forgotten the old one and no `senders` were given, or when the
+	 * device has no subscription any more.
 	 *
 	 * Rejects when it could not (offline, no account), and can be called again:
 	 * whoever tells of the change has to keep it until this resolves. It covers
@@ -518,14 +519,17 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 			set({busy: true});
 			try {
 				const old = await registrationOf(of, {endpoint: oldEndpoint});
-				const off = renewOptions?.senders ? renewOptions.senders.length === 0 : !old.registered;
 				const subscription = await on.pushManager.getSubscription();
+				if (!old.registered && !renewOptions?.senders) {
+					// turned off, or done by an earlier call whose answer was lost
+					return !!subscription && (await registrationOf(of, subscription)).registered;
+				}
 				const unregisterOld = async () => {
 					if (old.registered && subscription?.endpoint !== oldEndpoint) {
 						await signedPost('unregister', of, {endpoint: oldEndpoint});
 					}
 				};
-				if (off || !subscription) {
+				if (!subscription || renewOptions?.senders?.length === 0) {
 					await unregisterOld();
 					return false;
 				}
