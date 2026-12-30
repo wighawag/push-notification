@@ -447,6 +447,22 @@ describe('createPushNotifications, against the server in process', () => {
 			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 0});
 		});
 
+		it('turned off, with the new one already registered: neither is left', async () => {
+			const {alice, browser, notifications, old} = await enabled(['missiv']);
+			browser.change();
+			expect(await notifications.renew(old, {senders: ['missiv']})).toBe(true);
+			expect(await notifications.renew(old, {senders: []})).toBe(false);
+			expect(await notifications.list()).toEqual([]);
+			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 0});
+		});
+
+		it('the address it already has: registered as it was, not removed', async () => {
+			const {alice, notifications, old} = await enabled(['missiv']);
+			expect(await notifications.renew(old)).toBe(true);
+			expect(await notifications.list()).toMatchObject([{current: true, senders: ['missiv']}]);
+			expect(await push(alice.address, MISSIV_TOKEN)).toMatchObject({delivered: 1});
+		});
+
 		it('an account with the most subscriptions it may have keeps this device', async () => {
 			const {alice, browser, notifications, old} = await enabled(['missiv']);
 			for (let i = 0; i < 19; i++) {

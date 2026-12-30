@@ -145,7 +145,7 @@ export type RenewOptions = {
 	 * the place of what the server has for the old subscription. The server
 	 * forgets that one once a push to it was answered 404 or 410, and it may be
 	 * out of date when an earlier `renew` got half way. Empty: turned off here, so
-	 * only the old one is unregistered. Without it, the old one's are taken, and a
+	 * the old one is unregistered, and the new one if it was registered. Without it, the old one's are taken, and a
 	 * device the server has forgotten stays off.
 	 */
 	senders?: string[];
@@ -175,7 +175,8 @@ export type PushNotifications = Readable<PushState> & {
 	 * server had forgotten the old one and no `senders` were given, or when the
 	 * device has no subscription any more.
 	 *
-	 * Rejects when it could not (offline, no account), and can be called again:
+	 * Rejects when it could not (offline, no account), and can be called again
+	 * (with `senders`: without them, the server may have nothing left to go by):
 	 * whoever tells of the change has to keep it until this resolves. It covers
 	 * the account that is signed in; another one notified on this device keeps
 	 * the old subscription until the push service answers that it is gone.
@@ -531,6 +532,10 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 				};
 				if (!subscription || renewOptions?.senders?.length === 0) {
 					await unregisterOld();
+					// turned off: the new one too, should an earlier call have registered it
+					if (subscription && (await registrationOf(of, subscription)).registered) {
+						await signedPost('unregister', of, {endpoint: subscription.endpoint});
+					}
 					return false;
 				}
 				const senders = renewOptions?.senders ?? old.senders;
