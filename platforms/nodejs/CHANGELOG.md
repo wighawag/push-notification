@@ -1,5 +1,14 @@
 # @push-notification/cli
 
+## 0.4.6
+
+### Patch Changes
+
+- 6dbb040: The CLI prints the server's errors and warnings on stderr. It printed none: a push service refusing every push left no trace. `createNodeServer` stays silent unless named-logs is hooked.
+- Updated dependencies [484fa72]
+- Updated dependencies [794a052]
+  - @push-notification/server@0.7.0
+
 ## 0.4.5
 
 ### Patch Changes
